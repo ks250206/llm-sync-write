@@ -1,0 +1,528 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  FolderOpen,
+  History,
+  ArrowLeftRight,
+  ArrowRight,
+  BookOpen,
+  Check,
+  ChevronDown,
+  CircleHelp,
+  CloudCheck,
+  Cpu,
+  FileText,
+  Lightbulb,
+  LoaderCircle,
+  Pencil,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+  TextCursorInput,
+  WholeWord,
+  Zap,
+} from "lucide-react";
+import {
+  initialDraft,
+  initialRange,
+  locate,
+  opposite,
+  requestAI,
+  sampleOptions,
+  sampleTranslation,
+  type Draft,
+  type Lang,
+  type Mode,
+  type Option,
+  type Selection,
+} from "./data";
+import { Wave } from "./Wave";
+import { Dialog, Preferences } from "./Dialog";
+import { Pane } from "./Pane";
+
+import { defaultStyle, type Settings } from "./settings";
+import {
+  loadProject,
+  maxSnapshots,
+  project,
+  projectKey,
+  snapshot,
+  type Project,
+  type Snapshot,
+} from "./project";
+import { FilesDialog, HistoryDialog } from "./ProjectDialogs";
+
+const language = (l: Lang) => (l === "ja" ? "日本語" : "英語");
+export default function App() {
+  const [initial] = useState(loadProject);
+  const [draft, setDraft] = useState(initial.draft);
+  const current = useRef(draft);
+  const [settings, setSettings] = useState(initial.settings);
+  const [snapshots, setSnapshots] = useState(initial.snapshots);
+  const [beforeImport, setBeforeImport] = useState<Project | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "help" | "files" | "history" | null>(null);
+  const [mode, setMode] = useState<Mode>("sentence");
+  const [sel, setSel] = useState<Selection | null>(() =>
+    draft.ja === initialDraft.ja ? initialRange : null,
+  );
+  const [options, setOptions] = useState<Option[]>([]);
+  const [assistState, setAssistState] = useState("");
+  const [attempt, retryAssist] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState("");
+  const [saveError, setSaveError] = useState(false);
+  const [toast, setToast] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const translation = useRef<AbortController | null>(null);
+  const start = sel?.[mode === "word" ? "wordStart" : "start"] ?? 0;
+  const end = sel?.[mode === "word" ? "wordEnd" : "end"] ?? 0;
+  const context = sel ? draft[sel.lang] : "";
+  const selected = context.slice(start, end);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(projectKey, JSON.stringify(project(draft, settings, snapshots)));
+      setSaveError(false);
+    } catch {
+      setSaveError(true);
+    }
+  }, [draft, settings, snapshots]);
+  useEffect(() => {
+    if (toast) {
+      const id = setTimeout(() => setToast(""), 2800);
+      return () => clearTimeout(id);
+    }
+  }, [toast]);
+  useEffect(() => () => translation.current?.abort(), []);
+  useEffect(() => {
+    setOptions([]);
+    setAssistState("");
+    if (!sel || !selected.trim()) return;
+    const demo = defaultStyle(settings) && sampleOptions(sel.lang, mode, selected);
+    if (demo) {
+      setOptions(demo);
+      return;
+    }
+    const controller = new AbortController();
+    setAssistState("loading");
+    const timer = setTimeout(async () => {
+      try {
+        const result = await requestAI(
+          mode,
+          sel.lang,
+          context,
+          selected,
+          settings,
+          controller.signal,
+        );
+        if (!controller.signal.aborted) {
+          setOptions(result.options);
+          setAssistState("");
+        }
+      } catch (err) {
+        if (!controller.signal.aborted)
+          setAssistState(err instanceof Error ? err.message : "提案を取得できませんでした。");
+      }
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [sel, selected, context, mode, settings, attempt]);
+
+  function update(next: Draft) {
+    current.current = next;
+    setDraft(next);
+  }
+  function remember(label: string) {
+    const entry = snapshot(current.current, label);
+    setSnapshots((prev) => [entry, ...prev].slice(0, maxSnapshots));
+  }
+  function stopPending() {
+    translation.current?.abort();
+    setSyncing(false);
+    setSyncError("");
+    setSel(null);
+    setOptions([]);
+    setRenaming(false);
+  }
+  function restore(item: Snapshot) {
+    remember("復元前");
+    stopPending();
+    update(item.draft);
+    setDialog(null);
+    setToast("スナップショットを復元しました");
+  }
+  function openProject(p: Project, undo = false) {
+    setBeforeImport(undo ? null : project(current.current, settings, snapshots));
+    stopPending();
+    update(p.draft);
+    setSettings(p.settings);
+    setSnapshots(p.snapshots);
+    setDialog(null);
+    setToast(undo ? "読み込みを取り消しました" : "プロジェクトを読み込みました");
+  }
+  function edit(lang: Lang, value: string, checkpoint?: string) {
+    if (checkpoint || !current.current.dirty.length) remember(checkpoint ?? "編集前");
+    translation.current?.abort();
+    setSyncing(false);
+    setSyncError("");
+    setSel(null);
+    const d = current.current;
+    update({ ...d, [lang]: value, dirty: [...new Set([...d.dirty, lang])] });
+  }
+  async function sync(lang: Lang, resolveConflict = false, preferences: Settings = settings) {
+    const d = current.current;
+    if (resolveConflict && d.dirty.length > 1) remember("同期元の選択前");
+    if (!d.dirty.includes(lang) || (d.dirty.length > 1 && !resolveConflict)) return;
+    translation.current?.abort();
+    const controller = new AbortController();
+    translation.current = controller;
+    setSyncError("");
+    setSyncing(true);
+    try {
+      const text =
+        (defaultStyle(preferences) ? sampleTranslation(lang, d[lang]) : undefined) ??
+        (d[lang].trim()
+          ? (await requestAI("translate", lang, d[lang], "", preferences, controller.signal)).text
+          : "");
+      if (controller.signal.aborted) return;
+      update({ ...current.current, [opposite(lang)]: text, dirty: [] });
+      setSel((previous) => (previous?.lang === opposite(lang) ? null : previous));
+    } catch (err) {
+      if (!controller.signal.aborted)
+        setSyncError(err instanceof Error ? err.message : "同期に失敗しました。");
+    } finally {
+      if (translation.current === controller) setSyncing(false);
+    }
+  }
+  function choose(lang: Lang, anchor: number, focus: number) {
+    const target = locate(current.current[lang], lang, anchor, focus);
+    setSel(target);
+    if (focus > anchor) setMode("word");
+  }
+  function apply(option: Option) {
+    if (!sel || !selected || current.current[sel.lang] !== context) return;
+    const replaced = context.slice(0, start) + option.text + context.slice(end);
+    if (replaced.length > 32000) {
+      setToast("候補を適用すると 32,000 文字を超えます。");
+      return;
+    }
+    edit(sel.lang, replaced, "候補の適用前");
+    void sync(sel.lang);
+    setToast("候補を原稿に反映しました");
+  }
+  const conflict = draft.dirty.length > 1;
+  const status = syncing
+    ? "同期中"
+    : conflict
+      ? "同期方向を選択"
+      : draft.dirty.length
+        ? "未同期"
+        : "同期済み";
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <span className="brand-mark">
+              <BookOpen size={24} strokeWidth={2} />
+            </span>
+            <span>SyncWrite</span>
+          </div>
+          <span className="brand-divider" />
+          <span className="app-description">論文執筆アシスタント</span>
+          <nav className="top-actions">
+            <button
+              className="help-btn"
+              aria-label="使い方"
+              title="使い方"
+              onClick={() => setDialog("help")}
+            >
+              <CircleHelp size={19} />
+            </button>
+            <span className="actions-divider" />
+            <button className="settings-btn" onClick={() => setDialog("settings")}>
+              <Settings2 size={16} />
+              AI 設定
+            </button>
+          </nav>
+        </div>
+      </header>
+      <main className="workspace">
+        <section className="hero">
+          <div className="hero-content">
+            <div className="hero-pair">
+              <span className="live-dot" />
+              日本語 <ArrowLeftRight size={13} /> English
+            </div>
+            <h1>執筆ワークスペース</h1>
+            <p>日英の原稿を同期し、論文の表現を磨く。</p>
+          </div>
+          <div className="hero-graphic" aria-hidden="true">
+            <Wave />
+          </div>
+        </section>
+        <section className="manuscript" aria-label="原稿エディター">
+          <div className="document-bar">
+            <div className="document-name">
+              <span className="doc-symbol">
+                <FileText size={19} />
+              </span>
+              {renaming ? (
+                <input
+                  className="title-input"
+                  aria-label="原稿名"
+                  autoFocus
+                  maxLength={80}
+                  value={draft.title}
+                  onFocus={(e) => e.target.select()}
+                  onChange={(e) => update({ ...current.current, title: e.target.value })}
+                  onBlur={() => {
+                    if (!current.current.title.trim())
+                      update({ ...current.current, title: "無題の原稿" });
+                    setRenaming(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
+                  }}
+                />
+              ) : (
+                <button
+                  className="title-button"
+                  title="原稿名を編集"
+                  onClick={() => setRenaming(true)}
+                >
+                  <h2>{draft.title}</h2>
+                  <Pencil size={13} />
+                </button>
+              )}
+            </div>
+            <div className="document-actions">
+              <button
+                className={"sync-status " + (draft.dirty.length ? "pending" : "")}
+                aria-label={draft.dirty.length === 1 ? "今すぐ同期" : status}
+                title={draft.dirty.length === 1 ? "今すぐ同期" : status}
+                disabled={draft.dirty.length !== 1 || syncing}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void sync(draft.dirty[0])}
+              >
+                {syncing ? <LoaderCircle size={13} className="spin" /> : <span />}
+                {status}
+              </button>
+              <button
+                className="outline-button"
+                aria-label="スナップショット"
+                title="スナップショット"
+                onClick={() => setDialog("history")}
+              >
+                <History size={15} />
+                <span>履歴</span>
+              </button>
+              <button
+                className="outline-button"
+                aria-label="インポート・エクスポート"
+                title="インポート・エクスポート"
+                onClick={() => setDialog("files")}
+              >
+                <FolderOpen size={15} />
+                <span>ファイル</span>
+              </button>
+            </div>
+          </div>
+          {(conflict || syncError) && (
+            <div className={"sync-note " + (syncError || conflict ? "attention" : "")}>
+              <span>
+                {conflict
+                  ? "両側に編集があります。どちらの原稿から同期しますか？"
+                  : syncError || "編集内容はペインを離れると同期されます。"}
+              </span>
+              {draft.dirty.map((l) => (
+                <button
+                  key={l}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void sync(l, true)}
+                >
+                  <RefreshCw size={12} />
+                  {conflict ? language(l) + "から同期" : "今すぐ同期"}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="panes">
+            {(["ja", "en"] as const).map((l) => (
+              <Pane
+                key={l}
+                lang={l}
+                text={draft[l]}
+                select={(a, b) => choose(l, a, b)}
+                change={(s) => edit(l, s)}
+                blur={() => void sync(l)}
+                selected={sel?.lang === l ? sel : null}
+                mode={mode}
+                notify={setToast}
+              />
+            ))}
+            <span className="bridge" aria-hidden="true">
+              <ArrowLeftRight size={16} />
+            </span>
+          </div>
+        </section>
+        <section className="assistant">
+          <div className="assist-head">
+            <div className="section-title">
+              <span className="spark-box">
+                <Sparkles size={19} />
+              </span>
+              <h2>表現アシスト</h2>
+            </div>
+            <div className="tabs" aria-label="提案の種類">
+              {(["sentence", "word"] as const).map((m) => (
+                <button key={m} aria-pressed={m === mode} onClick={() => setMode(m)}>
+                  {m === "sentence" ? <TextCursorInput size={15} /> : <WholeWord size={16} />}
+                  {m === "sentence" ? "文の言い換え" : "単語候補"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="assist-body">
+            <div className="selection-line">
+              <span>{mode === "word" ? "選択した単語" : "選択中の文"}</span>
+              <p>
+                {selected ||
+                  (mode === "word"
+                    ? "原稿内の単語を選択してください。"
+                    : "原稿内の文をクリックしてください。")}
+              </p>
+            </div>
+            {options.length > 0 ? (
+              <div className="candidate-grid">
+                {options.map((o, i) => (
+                  <button
+                    key={i}
+                    className="candidate"
+                    onClick={() => apply(o)}
+                    title="この候補を適用"
+                  >
+                    <span className="candidate-top">
+                      <span className="candidate-label">{o.label}</span>
+                      <ArrowRight size={15} />
+                    </span>
+                    <span lang={sel?.lang}>{o.text}</span>
+                  </button>
+                ))}
+              </div>
+            ) : assistState === "loading" ? (
+              <div role="status" className="assist-message">
+                <LoaderCircle size={18} className="spin" />
+                候補を生成中…
+              </div>
+            ) : assistState ? (
+              <div className="assist-message" role="alert">
+                {assistState}
+                <button onClick={() => retryAssist((n) => n + 1)}>再試行</button>
+              </div>
+            ) : null}
+          </div>
+          <div className="assist-hint">
+            <Lightbulb size={15} />
+            <span>文をクリックすると言い換えを、単語を選択すると類語を提案します。</span>
+          </div>
+        </section>
+        <footer className="workspace-foot">
+          <button title="AI 設定を変更" onClick={() => setDialog("settings")}>
+            <Cpu size={14} />
+            <b>{settings.provider === "codex" ? "Codex" : "Claude Code"}</b>
+            <span>·</span>
+            {settings.model || "既定モデル"}
+            <ChevronDown size={12} />
+          </button>
+          <span>
+            <CloudCheck size={15} />
+            {saveError ? "端末への保存に失敗" : "この端末に保存済み"}
+          </span>
+        </footer>
+      </main>
+      {dialog === "settings" && (
+        <Preferences
+          value={settings}
+          canTranslate={!!draft.ja.trim() && !draft.dirty.includes("en")}
+          close={() => setDialog(null)}
+          save={(s, regenerate) => {
+            translation.current?.abort();
+            setSyncing(false);
+            setSettings(s);
+            setDialog(null);
+            if (regenerate && current.current.ja.trim() && !current.current.dirty.includes("en")) {
+              remember("英文の再生成前");
+              update({ ...current.current, dirty: ["ja"] });
+              void sync("ja", false, s);
+            }
+            setToast("AI 設定を保存しました");
+          }}
+        />
+      )}
+      {dialog === "history" && (
+        <HistoryDialog
+          items={snapshots}
+          close={() => setDialog(null)}
+          add={(label) => {
+            remember(label);
+            setToast("スナップショットを保存しました");
+          }}
+          restore={restore}
+        />
+      )}
+      {dialog === "files" && (
+        <FilesDialog
+          value={project(draft, settings, snapshots)}
+          replace={(p) => openProject(p)}
+          undo={beforeImport ? () => openProject(beforeImport, true) : null}
+          close={() => setDialog(null)}
+          notify={setToast}
+        />
+      )}
+      {dialog === "help" && (
+        <Dialog title="SyncWrite の使い方" close={() => setDialog(null)}>
+          <div className="dialog-body help-body">
+            <h3>
+              <ArrowLeftRight size={17} />
+              日英を同期
+            </h3>
+            <p>
+              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。両側を続けて編集した場合は、同期元を選べます。
+            </p>
+            <h3>
+              <Sparkles size={17} />
+              表現を推敲
+            </h3>
+            <p>
+              文をクリックして言い換え候補を表示します。単語をドラッグで選ぶと単語候補に切り替わります。候補をクリックすると原稿に適用し、訳を更新します。
+            </p>
+            <h3>
+              <Zap size={17} />
+              AI を接続
+            </h3>
+            <p>
+              「AI 設定」でログイン済みの CLI
+              を選択してください。初期原稿には、接続前にも試せる文・単語の候補を用意しています。
+            </p>
+            <h3>
+              <Check size={17} />
+              原稿を保存
+            </h3>
+            <p>
+              原稿はこのブラウザに自動保存します。「履歴」で以前の日英の本文に戻せます。「ファイル」で原稿・設定・履歴を圧縮
+              JSON として保存・復元できます。
+            </p>
+          </div>
+        </Dialog>
+      )}
+      {toast && (
+        <div className="toast" role="status">
+          <Check size={16} />
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
