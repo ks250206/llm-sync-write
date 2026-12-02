@@ -71,19 +71,30 @@ test("all operations honour role, English variety, complexity and author instruc
   }
 });
 
-test("a paragraph request lists only the changed paragraphs beside the existing translation", () => {
-  const prompt = promptFor({
+test("a partial request lists only the changed pieces, with what each one revises", () => {
+  const request = {
     ...body,
-    text: "研究原稿\n\n第二段落",
-    paragraphs: ["第二段落"],
-    reference: "Manuscript",
-  });
-  assert.match(prompt, /only the listed paragraphs.*into English.*exactly 1 items/);
+    text: "研究原稿\n\n第二段落を直した。",
+    paragraphs: ["第二段落を直した。"],
+    revisions: [{ before: "第二段落。", translation: "Second paragraph." }],
+    reference: "Manuscript\n\nSecond paragraph.",
+  };
+  validate(request);
+  const prompt = promptFor(request);
+  assert.match(prompt, /each item of units into English.*exactly 1 items/);
   assert.deepEqual(JSON.parse(prompt.split("\n").pop()), {
-    manuscript: "研究原稿\n\n第二段落",
-    existing_translation: "Manuscript",
-    paragraphs: ["第二段落"],
+    manuscript: request.text,
+    existing_translation: request.reference,
+    units: [
+      {
+        text: "第二段落を直した。",
+        previous_text: "第二段落。",
+        previous_translation: "Second paragraph.",
+      },
+    ],
   });
+  for (const revisions of [[], [null, null], [{ before: "第二段落。" }]])
+    assert.throws(() => validate({ ...request, revisions }));
 });
 
 const catalog = {
@@ -205,8 +216,8 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
         "const input = fs.readFileSync(0,'utf8');",
         "if (!input.includes('研究原稿')) process.exit(1);",
         "const data = JSON.parse(input.trim().split('\\n').pop());",
-        "const parts = (data.paragraphs ?? []).map((p) => '訳:' + p + '\\n\\n続き').slice(input.includes('段落不足') ? 1 : 0);",
-        "let output = JSON.stringify(data.paragraphs ? {paragraphs:parts} : input.includes('selected word') ? {options:[{label:'簡潔',text:'原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : 'manuscript'});",
+        "const parts = (data.units ?? []).map((u) => '訳:' + u.text + '\\n\\n続き').slice(input.includes('段落不足') ? 1 : 0);",
+        "let output = JSON.stringify(data.units ? {paragraphs:parts} : input.includes('selected word') ? {options:[{label:'簡潔',text:'原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : 'manuscript'});",
         "if (input.includes('前置き')) output = 'Here is the JSON.\\n\\x60\\x60\\x60json\\n' + output + '\\n\\x60\\x60\\x60';",
         "const i=process.argv.indexOf('--output-last-message');",
         "const write=()=>i<0 ? process.stdout.write(output) : fs.writeFileSync(process.argv[i+1],output);",
@@ -244,7 +255,7 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
     // Paragraph-level translation returns one cleaned paragraph per requested paragraph.
     const partial = { ...req, text: "研究原稿\n\n第二段落", reference: "manuscript" };
     assert.deepEqual(await (await send({ ...partial, paragraphs: ["第二段落"] })).json(), {
-      paragraphs: ["訳:第二段落\n続き"],
+      paragraphs: ["訳:第二段落 続き"],
     });
     const short = await send({
       ...partial,

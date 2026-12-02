@@ -44,8 +44,34 @@ function parseAnswer(value) {
 }
 
 export function validate(body) {
-  const { operation, lang, text, selection, settings, paragraphs, reference, exclude, offset } =
-    body ?? {};
+  const {
+    operation,
+    lang,
+    text,
+    selection,
+    settings,
+    paragraphs,
+    revisions,
+    reference,
+    exclude,
+    offset,
+  } = body ?? {};
+  // Optional with `paragraphs`: for each piece, its earlier text and translation, or null.
+  if (
+    revisions !== undefined &&
+    (!Array.isArray(revisions) ||
+      !Array.isArray(paragraphs) ||
+      revisions.length !== paragraphs.length ||
+      !revisions.every(
+        (r) =>
+          r === null ||
+          (typeof r?.before === "string" &&
+            typeof r.translation === "string" &&
+            r.before.length <= MAX_TEXT &&
+            r.translation.length <= MAX_TEXT),
+      ))
+  )
+    throw new RequestError(400, "翻訳する段落を確認してください。");
   // Optional for suggestions: where the selection starts, to tell repeated words apart.
   if (
     offset !== undefined &&
@@ -147,6 +173,7 @@ export function promptFor({
   selection,
   settings,
   paragraphs,
+  revisions,
   reference,
   exclude,
   offset,
@@ -168,12 +195,12 @@ export function promptFor({
           : "") +
         ' Use short Japanese labels describing the difference. Return {"options":[{"label":"...","text":"..."}]}.'
       : paragraphs
-        ? "Translate only the listed paragraphs of the manuscript into " +
+        ? "Translate each item of units into " +
           other +
-          ". The rest of the manuscript and its existing translation are context. Match the terminology and style of the existing translation. Where a listed paragraph revises one that is already translated, keep the existing wording for the sentences that did not change. Return " +
+          ". An item is a paragraph, a line or a sentence of the manuscript. The manuscript and existing_translation are context only: match the terminology and style of existing_translation. An item with previous_text and previous_translation revises text that is already translated: return previous_translation, changed only where the difference between previous_text and text requires it, and keep every other word and punctuation mark exactly as it is. Return " +
           '{"paragraphs":["..."]} with exactly ' +
           paragraphs.length +
-          " items, one per listed paragraph, in the same order. Each item is one paragraph without blank lines."
+          " items, one per item of units, in the same order, each without blank lines."
         : "Translate the whole manuscript into " + other + '. Return {"text":"translation"}.';
   return [
     instructions,
@@ -186,7 +213,15 @@ export function promptFor({
     task,
     JSON.stringify(
       paragraphs
-        ? { manuscript: text, existing_translation: reference, paragraphs }
+        ? {
+            manuscript: text,
+            existing_translation: reference,
+            units: paragraphs.map((unit, i) => ({
+              text: unit,
+              previous_text: revisions?.[i]?.before,
+              previous_translation: revisions?.[i]?.translation,
+            })),
+          }
         : {
             manuscript: text,
             selected: selection,
@@ -269,10 +304,15 @@ export async function generate(body, signal, timeoutMs = body.settings.timeout *
     if (body.paragraphs) {
       const list = result?.paragraphs;
       if (!Array.isArray(list) || list.length !== body.paragraphs.length) throw unusable();
-      // One paragraph each: a blank line inside would shift every later paragraph.
-      const paragraphs = list.map((p) =>
-        typeof p === "string" ? plainText(p).replace(/\n\s*\n/g, "\n") : "",
-      );
+      // One piece each: a blank line inside would shift every later paragraph, and a line
+      // break inside a single line would shift every later line.
+      const paragraphs = list.map((p, i) => {
+        if (typeof p !== "string") return "";
+        const text = plainText(p);
+        return body.paragraphs[i].includes("\n")
+          ? text.replace(/\n\s*\n/g, "\n")
+          : text.replace(/\s*\n\s*/g, " ");
+      });
       if (paragraphs.some((p) => !p)) throw unusable();
       if (paragraphs.join("\n\n").length > MAX_TEXT) throw tooLong();
       return { paragraphs };
@@ -375,7 +415,7 @@ export async function writingApi(req, res, next) {
     let bytes = 0;
     for await (const chunk of req) {
       bytes += chunk.length;
-      if (bytes > 640000) throw new RequestError(413, "原稿が長すぎます。");
+      if (bytes > 900000) throw new RequestError(413, "原稿が長すぎます。");
       chunks.push(chunk);
     }
     let body;

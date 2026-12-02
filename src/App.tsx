@@ -57,6 +57,8 @@ import { FilesDialog, HistoryDialog } from "./ProjectDialogs";
 const language = (l: Lang) => (l === "ja" ? "日本語" : "英語");
 // The bridge accepts this many shown candidates when asked for different ones.
 const maxOptions = 30;
+// And this many pieces of text in one partial translation.
+const maxJobs = 200;
 export default function App() {
   const [initial] = useState(loadProject);
   const [draft, setDraft] = useState(initial.draft);
@@ -195,8 +197,8 @@ export default function App() {
       base: d.dirty.length ? d.base : { ja: d.ja, en: d.en },
     });
   }
-  // Translate the paragraphs that changed since the panes last matched, or the whole text
-  // when the pair cannot be aligned by paragraph.
+  // Translate the sentences and paragraphs that changed since the panes last matched, or the
+  // whole text when there is no earlier translation to build on.
   async function translate(
     d: Draft,
     lang: Lang,
@@ -208,15 +210,21 @@ export default function App() {
     const sample = defaultStyle(preferences) ? sampleTranslation(lang, source) : undefined;
     if (sample !== undefined || !source.trim()) return sample ?? "";
     const reference = d.base?.[opposite(lang)];
-    const plan = !whole && d.base && planSync(d.base[lang], d.base[opposite(lang)], source);
-    if (plan && !plan.changed.length) return plan.merge([]);
-    if (plan && reference !== undefined) {
+    const plan = !whole && d.base && planSync(d.base[lang], d.base[opposite(lang)], source, lang);
+    if (plan && !plan.jobs.length) return plan.merge([]);
+    if (plan && plan.jobs.length <= maxJobs && reference !== undefined) {
       try {
-        const partial = { paragraphs: plan.changed, reference };
+        const partial = {
+          paragraphs: plan.jobs.map((j) => j.text),
+          revisions: plan.jobs.map((j) =>
+            j.before === undefined ? null : { before: j.before, translation: j.translation },
+          ),
+          reference,
+        };
         const result = await requestAI("translate", lang, source, "", preferences, signal, partial);
         return plan.merge(result.paragraphs);
       } catch (err) {
-        // An answer with the wrong number of paragraphs: translate the whole text instead.
+        // An answer with the wrong number of pieces: translate the whole text instead.
         if (signal.aborted || !(err instanceof AIError) || err.code !== "output") throw err;
       }
     }
@@ -649,7 +657,7 @@ export default function App() {
               日英を同期
             </h3>
             <p>
-              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。段落は空行で区切ります。変更した段落だけを翻訳し、ほかの段落の訳は保ちます。同期で訳が変わった箇所は黄色で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
+              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で訳が変わった箇所は緑の文字と下線で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
             </p>
             <h3>
               <Sparkles size={17} />

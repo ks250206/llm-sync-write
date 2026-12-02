@@ -153,8 +153,9 @@ p {
   color: #36445c;
 }
 .outline-button[aria-pressed="true"] {
-  background: #fdf6dc;
-  border-color: #e3c768;
+  background: #e9f5f1;
+  border-color: #9fd0c2;
+  color: #0d6a53;
 }
 .outline-button:hover {
   background: #f0f3f9;
@@ -355,28 +356,33 @@ p {
   letter-spacing: 0.004em;
   line-height: 1.6;
 }
+/* The mirror underneath draws the text, so parts of it can take another colour. The
+   textarea on top keeps its caret, selection and input-method underline, and hides only
+   its glyphs. */
 .paper-text.mirror {
   pointer-events: none;
-  color: transparent;
   scrollbar-color: transparent transparent;
+}
+textarea.paper-text {
+  -webkit-text-fill-color: transparent;
+}
+textarea.paper-text::placeholder {
+  -webkit-text-fill-color: #98a3b6;
 }
 .mirror mark {
   background: #dce5fa;
   border-bottom: 1px solid #97acd9;
   border-radius: 2px;
-  color: transparent;
+  color: inherit;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
 .mirror .changed {
-  background: #fdf0bf;
-  border-radius: 2px;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-}
-.mirror mark.changed {
-  background: #dce5fa;
-  box-shadow: inset 0 -3px #ecc94b;
+  color: #0d7a5f;
+  text-decoration: underline;
+  text-decoration-color: #0d7a5f8c;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
 }
 .paper-text::selection {
   background: #bdcef1b8;

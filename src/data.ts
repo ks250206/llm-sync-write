@@ -1,6 +1,7 @@
 export type Lang = "ja" | "en";
 export type Mode = "sentence" | "word";
 export type Option = { label: string; text: string };
+import { sentenceSpans } from "./paragraphs.ts";
 import type { ModelChoice, Settings } from "./settings";
 export type Pair = { ja: string; en: string };
 // `base` is the pair as it was before the latest round of edits: the reference for
@@ -141,26 +142,10 @@ export type Selection = {
   wordEnd: number;
   prefers?: Mode;
 };
-// The segmenter ends a sentence after these abbreviations ("see Fig. 1"); rejoin the pieces.
-// "et al." and "etc." can end a sentence, so they join only text that reads as a continuation.
-const abbreviation =
-  /(?<![A-Za-z0-9])(?:Figs?|Eqs?|Refs?|Tab|Secs?|Nos?|Vol|vs|cf|ca|approx|e\.g|i\.e|Dr|Prof)\.[^\S\n]*$/;
-const softAbbreviation = /(?<![A-Za-z0-9])(?:al|etc)\.[^\S\n]*$/;
-const continuation = /^[\p{Ll}\p{N}([]/u;
-const joined = (a: string, b: string) =>
-  abbreviation.test(a) || (softAbbreviation.test(a) && continuation.test(b));
 function sentenceAt(text: string, lang: Lang, pos: number): [number, number] | null {
-  const parts = [...new Intl.Segmenter(lang, { granularity: "sentence" }).segment(text)];
-  let first = parts.findIndex((p) => pos < p.index + p.segment.length);
-  if (first < 0) return null;
-  let last = first;
-  while (first > 0 && joined(parts[first - 1].segment, parts[first].segment)) first--;
-  while (last < parts.length - 1 && joined(parts[last].segment, parts[last + 1].segment)) last++;
-  const from = parts[first].index;
-  const whole = text.slice(from, parts[last].index + parts[last].segment.length);
-  if (!whole.trim()) return null;
-  const start = from + whole.length - whole.trimStart().length;
-  return [start, start + whole.trim().length];
+  const spans = sentenceSpans(text, lang);
+  // The blank after a sentence belongs to it.
+  return spans.findLast(([start]) => start <= pos) ?? spans[0] ?? null;
 }
 export function locate(text: string, lang: Lang, anchor: number, end: number): Selection | null {
   if (!text.trim()) return null;
@@ -226,10 +211,17 @@ export async function requestAI(
   selection: string,
   settings: Settings,
   signal: AbortSignal,
-  // `paragraphs` and `reference`: translate only these paragraphs of `text`, consistent with
-  // the existing translation. `offset`: where `selection` starts in `text`. `exclude`:
+  // `paragraphs` and `reference`: translate only these pieces of `text`, consistent with the
+  // existing translation; `revisions` gives the earlier text and translation of a piece that
+  // was edited. `offset`: where `selection` starts in `text`. `exclude`:
   // candidates already shown, to get different ones.
-  extra?: { paragraphs?: string[]; reference?: string; offset?: number; exclude?: string[] },
+  extra?: {
+    paragraphs?: string[];
+    revisions?: ({ before: string; translation?: string } | null)[];
+    reference?: string;
+    offset?: number;
+    exclude?: string[];
+  },
 ) {
   const data = await call("/api/write", {
     method: "POST",

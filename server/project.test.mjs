@@ -48,32 +48,94 @@ test("a stored project with one bad field keeps its manuscript and valid checkpo
   assert.deepEqual(recoverProject(stored), project(draft, defaults, [kept]));
   assert.deepEqual(recoverProject(null), project(initialDraft, defaults, []));
 });
-test("paragraph sync translates only what changed and keeps the other translations", () => {
+test("sync translates only what changed and keeps every other translation to the letter", () => {
   assert.deepEqual(paragraphs("  一\n \n\n二\n続き \n"), ["一", "二\n続き"]);
   const ja = "一\n\n二\n\n三\n\n四";
   const en = "One\n\nTwo\n\nThree\n\nFour";
-  const translated = (plan) => plan.merge(plan.changed.map((p) => "<" + p + ">"));
+  const texts = (plan) => plan.jobs.map((j) => j.text);
+  const translated = (plan) => plan.merge(plan.jobs.map((j) => "<" + j.text + ">"));
 
-  const edited = planSync(ja, en, "一\n\n二改\n\n三\n\n四");
-  assert.deepEqual(edited.changed, ["二改"]);
+  const edited = planSync(ja, en, "一\n\n二改\n\n三\n\n四", "ja");
+  assert.deepEqual(texts(edited), ["二改"]);
   assert.equal(translated(edited), "One\n\n<二改>\n\nThree\n\nFour");
 
   // Two separate edits, an insertion and a removal keep every untouched paragraph.
-  const mixed = planSync(ja, en, "新\n\n一\n\n二改\n\n四改");
-  assert.deepEqual(mixed.changed, ["新", "二改", "四改"]);
+  const mixed = planSync(ja, en, "新\n\n一\n\n二改\n\n四改", "ja");
+  assert.deepEqual(texts(mixed), ["新", "二改", "四改"]);
   assert.equal(translated(mixed), "<新>\n\nOne\n\n<二改>\n\n<四改>");
-  assert.equal(translated(planSync(ja, en, "四\n\n一\n\n二")), "<四>\n\nOne\n\nTwo");
+  assert.equal(translated(planSync(ja, en, "四\n\n一\n\n二", "ja")), "<四>\n\nOne\n\nTwo");
 
   // Nothing to translate when paragraphs were only removed or spacing changed.
-  const removed = planSync(ja, en, "一\n\n\n四\n");
-  assert.deepEqual(removed.changed, []);
+  const removed = planSync(ja, en, "一\n\n\n四\n", "ja");
+  assert.deepEqual(removed.jobs, []);
   assert.equal(removed.merge([]), "One\n\nFour");
-
-  // Fall back to a whole translation when the pair is not aligned or nothing can be reused.
-  assert.equal(planSync(ja, "One\n\nTwo", "一\n\n二改"), null);
-  assert.equal(planSync(ja, en, "全部\n\n書き直し"), null);
-  assert.equal(planSync("", "", "新しい原稿"), null);
+  assert.equal(planSync("", "", "新しい原稿", "ja"), null);
 });
+
+test("inside a changed paragraph, only the changed sentences are translated again", () => {
+  const ja = "近年、機械学習は重要である。本研究では新しい手法を提案する。実験で有効性を示した。";
+  const en =
+    "Machine learning matters (Fig. 1). We propose a new method. Experiments show it works.";
+  const translated = (plan) => plan.merge(plan.jobs.map((j) => "<" + j.text + ">"));
+
+  // One sentence edited: it is sent with its earlier text and translation, to be revised.
+  const one = planSync(ja, en, ja.replace("新しい手法", "新規な手法"), "ja");
+  assert.deepEqual(one.jobs, [
+    {
+      text: "本研究では新規な手法を提案する。",
+      before: "本研究では新しい手法を提案する。",
+      translation: "We propose a new method.",
+    },
+  ]);
+  assert.equal(
+    translated(one),
+    "Machine learning matters (Fig. 1). <本研究では新規な手法を提案する。> Experiments show it works.",
+  );
+
+  // A sentence added in the middle is new text; the sentences around it stay.
+  const added = planSync(ja, en, ja.replace("実験で", "データも公開する。実験で"), "ja");
+  assert.deepEqual(added.jobs, [{ text: "データも公開する。" }]);
+  assert.equal(
+    translated(added),
+    "Machine learning matters (Fig. 1). We propose a new method. <データも公開する。> Experiments show it works.",
+  );
+
+  // English to Japanese joins sentences without spaces.
+  const back = planSync(en, ja, en.replace("a new method", "a novel method"), "en");
+  assert.deepEqual(
+    back.jobs.map((j) => j.text),
+    ["We propose a novel method."],
+  );
+  assert.equal(
+    translated(back),
+    "近年、機械学習は重要である。<We propose a novel method.>実験で有効性を示した。",
+  );
+
+  // Paragraphs separated by single line breaks are matched line by line.
+  const lines = planSync(
+    "一。\n二。二続。\n三。",
+    "One.\nTwo. More.\nThree.",
+    "一。\n二。二改。\n三。",
+    "ja",
+  );
+  assert.deepEqual(
+    lines.jobs.map((j) => j.text),
+    ["二改。"],
+  );
+  assert.equal(translated(lines), "One.\nTwo. <二改。>\nThree.");
+
+  // Sentence counts differ between the languages: the paragraph is revised as a whole.
+  const uneven = planSync("一。二。", "One and two.", "一。二改。", "ja");
+  assert.deepEqual(uneven.jobs, [
+    { text: "一。二改。", before: "一。二。", translation: "One and two." },
+  ]);
+
+  // Text unrelated to what stood there is translated afresh, not as a revision.
+  assert.deepEqual(planSync(ja, en, "全く別の話題について書き直した文章である。", "ja").jobs, [
+    { text: "全く別の話題について書き直した文章である。" },
+  ]);
+});
+
 test("highlights mark the words and paragraphs that differ from the previous version", () => {
   const marked = (before, now, lang) =>
     changedRanges(before, now, lang).map(([a, b]) => now.slice(a, b));

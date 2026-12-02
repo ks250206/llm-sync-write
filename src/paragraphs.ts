@@ -1,4 +1,4 @@
-// Paragraph-level sync: translate only the paragraphs that changed since the panes last matched.
+// Partial sync: translate only the text that changed since the panes last matched.
 // A paragraph is a block of text separated from the next by one or more blank lines.
 type Block = { text: string; start: number };
 function blocks(text: string): Block[] {
@@ -57,25 +57,132 @@ function align(before: string[], now: string[]) {
   return match;
 }
 
-export type SyncPlan = { changed: string[]; merge: (translated: string[]) => string };
+// Sentences, without cutting after an abbreviation: the segmenter ends a sentence at
+// "see Fig. 1". "et al." and "etc." can end one, so they join only what reads as a continuation.
+const abbreviation =
+  /(?<![A-Za-z0-9])(?:Figs?|Eqs?|Refs?|Tab|Secs?|Nos?|Vol|vs|cf|ca|approx|e\.g|i\.e|Dr|Prof)\.[^\S\n]*$/;
+const softAbbreviation = /(?<![A-Za-z0-9])(?:al|etc)\.[^\S\n]*$/;
+const continuation = /^[\p{Ll}\p{N}([]/u;
+export function sentenceSpans(text: string, lang: string): Range[] {
+  const parts = [...new Intl.Segmenter(lang, { granularity: "sentence" }).segment(text)];
+  const spans: Range[] = [];
+  parts.forEach((part, i) => {
+    const earlier = i ? parts[i - 1].segment : "";
+    const joins =
+      abbreviation.test(earlier) ||
+      (softAbbreviation.test(earlier) && continuation.test(part.segment));
+    if (joins && spans.length) spans[spans.length - 1][1] = part.index + part.segment.length;
+    else spans.push([part.index, part.index + part.segment.length]);
+  });
+  return spans.flatMap(([from, to]): Range[] => {
+    const raw = text.slice(from, to);
+    const start = from + raw.length - raw.trimStart().length;
+    return raw.trim() ? [[start, start + raw.trim().length]] : [];
+  });
+}
 
-// `base` is the pair as it was when both panes last matched. Returns null when the pair cannot
-// be aligned paragraph by paragraph, or nothing can be reused: translate the whole text then.
-export function planSync(baseSource: string, baseTarget: string, source: string): SyncPlan | null {
-  const before = paragraphs(baseSource);
-  const kept = paragraphs(baseTarget);
-  const now = paragraphs(source);
-  if (!now.length || before.length !== kept.length) return null;
-  const match = align(before, now);
-  const changed = now.filter((_, j) => match[j] < 0);
-  if (changed.length === now.length) return null;
-  return {
-    changed,
-    merge(translated) {
-      let next = 0;
-      return now.map((_, j) => (match[j] < 0 ? translated[next++] : kept[match[j]])).join("\n\n");
-    },
+// Text pasted from a PDF breaks lines in the middle of sentences. Such line breaks are not
+// paragraph boundaries: most lines are long and stop without punctuation.
+function wrapped(text: string) {
+  const lines = text.split("\n").filter((l) => l.trim());
+  const cut = lines
+    .slice(0, -1)
+    .filter((l) => l.trim().length >= 30 && !/[.!?。！？:：;；)\]）」』…]$/.test(l.trim()));
+  return lines.length > 2 && cut.length * 2 >= lines.length - 1;
+}
+// Three ways to split a text, from coarse to fine, and what rejoins the translated pieces.
+const levels: {
+  split: (text: string, lang: string) => string[] | null;
+  glue: (lang: string) => string;
+}[] = [
+  { split: paragraphs, glue: () => "\n\n" },
+  {
+    split: (text) =>
+      wrapped(text)
+        ? null
+        : text
+            .split("\n")
+            .map((l) => l.trim())
+            .filter(Boolean),
+    glue: () => "\n",
+  },
+  {
+    // Only inside one line, or across the line breaks of wrapped text, which carry no meaning.
+    split: (text, lang) =>
+      text.includes("\n") && !wrapped(text)
+        ? null
+        : sentenceSpans(text.replace(/\n/g, " "), lang).map(([from, to]) => text.slice(from, to)),
+    glue: (lang) => (lang === "ja" ? "" : " "),
+  },
+];
+
+// How much of the longer text the two share, by words: 1 for equal, 0 for unrelated.
+function similarity(a: string, b: string, lang: string) {
+  const words = (text: string) =>
+    [...new Intl.Segmenter(lang, { granularity: "word" }).segment(text)]
+      .filter((w) => w.isWordLike)
+      .map((w) => w.segment);
+  const before = words(a);
+  const now = words(b);
+  const shared = align(before, now).filter((m) => m >= 0).length;
+  return shared / Math.max(before.length, now.length, 1);
+}
+
+// One piece of text to translate. `before` and `translation` are set when the piece revises
+// text that is already translated, so its translation can be edited, not rewritten.
+export type Job = { text: string; before?: string; translation?: string };
+export type SyncPlan = { jobs: Job[]; merge: (translated: string[]) => string };
+
+// Plans a sync that leaves alone whatever did not change. `baseSource` and `baseTarget` are
+// the pair before the edits. The pair is matched paragraph by paragraph, a changed paragraph
+// line by line, and a changed line sentence by sentence, as far as both sides have the same
+// number of pieces. Pieces that did not change keep their translation to the letter.
+// Returns null when there is no earlier translation to build on.
+export function planSync(
+  baseSource: string,
+  baseTarget: string,
+  source: string,
+  from: "ja" | "en",
+): SyncPlan | null {
+  if (!baseSource.trim() || !baseTarget.trim() || !source.trim()) return null;
+  const to = from === "ja" ? "en" : "ja";
+  const jobs: Job[] = [];
+  type Render = (translated: string[]) => string;
+  const job = (text: string, old?: { source: string; target: string }): Render => {
+    const revises = old && similarity(old.source, text, from) >= 0.5;
+    const index =
+      jobs.push(revises ? { text, before: old.source, translation: old.target } : { text }) - 1;
+    return (translated) => translated[index];
   };
+  // `now` replaces `oldSource`, whose translation is `oldTarget`.
+  function revise(oldSource: string, oldTarget: string, now: string, level: number): Render {
+    for (let l = level; l < levels.length; l++) {
+      const { split, glue } = levels[l];
+      const before = split(oldSource, from);
+      const kept = split(oldTarget, to);
+      const pieces = split(now, from);
+      if (!before || !kept || !pieces || before.length !== kept.length) continue;
+      const match = align(before, pieces);
+      let next = 0; // the earliest old piece not yet matched or paired
+      const parts = pieces.map((piece, j): Render => {
+        if (match[j] >= 0) {
+          next = match[j] + 1;
+          const same = kept[match[j]];
+          return () => same;
+        }
+        const anchor = match.find((m, k) => k > j && m >= 0) ?? before.length;
+        if (next >= anchor) return job(piece); // new text
+        const old = { source: before[next], target: kept[next++] };
+        if (l + 1 < levels.length && similarity(old.source, piece, from) >= 0.2)
+          return revise(old.source, old.target, piece, l + 1);
+        return job(piece, old);
+      });
+      return (translated) => parts.map((part) => part(translated)).join(glue(to));
+    }
+    return job(now, { source: oldSource, target: oldTarget });
+  }
+  const render = revise(baseSource.trim(), baseTarget.trim(), source.trim(), 0);
+  return { jobs, merge: render };
 }
 
 // The parts of `now` that differ from `before`, as character ranges, for highlighting.
