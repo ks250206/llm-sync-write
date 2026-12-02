@@ -1,7 +1,7 @@
 export type Lang = "ja" | "en";
 export type Mode = "sentence" | "word";
 export type Option = { label: string; text: string };
-import type { Settings } from "./settings";
+import type { ModelChoice, Settings } from "./settings";
 export type Pair = { ja: string; en: string };
 // `base` is the pair as it was when both panes last matched; kept while an edit is unsynced.
 export type Draft = Pair & { title: string; dirty: Lang[]; base?: Pair };
@@ -156,6 +156,24 @@ export class AIError extends Error {
     this.code = code;
   }
 }
+async function call(path: string, init: RequestInit) {
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers: { "X-SyncWrite": "1", ...init.headers } });
+  } catch (err) {
+    if (init.signal?.aborted) throw err;
+    throw new AIError(
+      "AI 接続に到達できません。pnpm dev または pnpm preview で起動しているか確認してください。",
+    );
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new AIError(data?.error || "AI に接続できませんでした。", data?.code);
+  return data;
+}
+// The models the installed Codex CLI offers.
+export async function requestModels(signal: AbortSignal) {
+  return (await call("/api/models", { signal })).models as ModelChoice[];
+}
 export async function requestAI(
   operation: "translate" | Mode,
   lang: Lang,
@@ -163,24 +181,15 @@ export async function requestAI(
   selection: string,
   settings: Settings,
   signal: AbortSignal,
-  // Translate only these paragraphs of `text`, consistent with the existing translation.
-  partial?: { paragraphs: string[]; reference: string },
+  // `paragraphs` and `reference`: translate only these paragraphs of `text`, consistent with
+  // the existing translation. `exclude`: candidates already shown, to get different ones.
+  extra?: { paragraphs: string[]; reference: string } | { exclude: string[] },
 ) {
-  let res: Response;
-  try {
-    res = await fetch("/api/write", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-SyncWrite": "1" },
-      signal,
-      body: JSON.stringify({ operation, lang, text, selection, settings, ...partial }),
-    });
-  } catch (err) {
-    if (signal.aborted) throw err;
-    throw new AIError(
-      "AI 接続に到達できません。pnpm dev または pnpm preview で起動しているか確認してください。",
-    );
-  }
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw new AIError(data?.error || "AI に接続できませんでした。", data?.code);
+  const data = await call("/api/write", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify({ operation, lang, text, selection, settings, ...extra }),
+  });
   return data as { text: string; options: Option[]; paragraphs: string[] };
 }

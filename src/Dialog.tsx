@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Cpu, X, Zap, Gauge, Info, Terminal } from "lucide-react";
-import { type Settings, efforts, levels, timeoutRange, validModel, validTimeout } from "./settings";
+import { requestModels } from "./data";
+import {
+  type ModelChoice,
+  type Settings,
+  claudeModels,
+  efforts,
+  levels,
+  timeoutRange,
+  validModel,
+  validTimeout,
+} from "./settings";
 
 export function Dialog({
   title,
@@ -56,6 +66,38 @@ export function Preferences({
   const model = s.model.trim();
   const modelError = checked && !validModel(model);
   const timeoutError = checked && !validTimeout(s.timeout);
+  // Codex reports its own models; `null` while loading, a message when it cannot.
+  const [codex, setCodex] = useState<ModelChoice[] | string | null>(null);
+  const [custom, setCustom] = useState(false);
+  useEffect(() => {
+    if (claude || codex) return;
+    const controller = new AbortController();
+    requestModels(controller.signal).then(setCodex, (err) => {
+      if (!controller.signal.aborted)
+        setCodex(err instanceof Error ? err.message : "モデル一覧を取得できませんでした。");
+    });
+    return () => controller.abort();
+  }, [claude, codex]);
+  const loading = !claude && codex === null;
+  const models = claude ? claudeModels : Array.isArray(codex) ? codex : [];
+  const chosen = models.find((m) => m.id === model);
+  // A model outside the list is typed by hand; any effort the provider accepts may then apply.
+  const typed = !loading && (custom || (!!model && !chosen));
+  const levelsOffered = chosen?.efforts ?? efforts[s.provider].filter((e) => e !== "default");
+  const effortUnsupported = s.effort !== "default" && !levelsOffered.includes(s.effort);
+  const fastUnsupported = !!chosen && !chosen.fast;
+  function choose(id: string) {
+    const next = models.find((m) => m.id === id);
+    setCustom(id === "custom");
+    set({
+      ...s,
+      model: next ? id : "",
+      // Keep only what the new model accepts.
+      effort:
+        next && s.effort !== "default" && !next.efforts.includes(s.effort) ? "default" : s.effort,
+      speed: next && !next.fast ? "standard" : s.speed,
+    });
+  }
   return (
     <Dialog title="AI 設定" close={close}>
       <form
@@ -158,7 +200,10 @@ export function Preferences({
                     type="button"
                     key={p}
                     aria-pressed={s.provider === p}
-                    onClick={() => set({ ...s, provider: p, model: "", effort: "default" })}
+                    onClick={() => {
+                      setCustom(false);
+                      set({ ...s, provider: p, model: "", effort: "default" });
+                    }}
                   >
                     <Terminal size={16} />
                     {p === "codex" ? "Codex" : "Claude Code"}
@@ -173,37 +218,89 @@ export function Preferences({
             </p>
             <label>
               モデル
-              <input
-                value={s.model}
-                maxLength={100}
-                aria-invalid={modelError}
-                onChange={(e) => set({ ...s, model: e.target.value })}
-                placeholder="CLI の既定モデル"
-                list="models"
-              />
+              <select
+                value={typed ? "custom" : model}
+                disabled={loading}
+                onChange={(e) => choose(e.target.value)}
+              >
+                <option value="">CLI の既定モデル</option>
+                {loading && model && <option value={model}>{model}</option>}
+                {models.map((m) => (
+                  <option value={m.id} key={m.id}>
+                    {m.name === m.id ? m.id : m.name + "（" + m.id + "）"}
+                  </option>
+                ))}
+                <option value="custom">その他（モデル名を入力）</option>
+              </select>
             </label>
+            {typed && (
+              <label>
+                モデル名
+                <input
+                  value={s.model}
+                  maxLength={100}
+                  aria-invalid={modelError}
+                  onChange={(e) => set({ ...s, model: e.target.value })}
+                  placeholder="CLI に渡すモデル名"
+                />
+              </label>
+            )}
             {modelError && (
               <p role="alert" className="file-error">
                 モデル名は英数字で始め、英数字と . _ : / - だけで入力してください。
               </p>
             )}
-            <datalist id="models">
-              {(claude ? ["opus", "sonnet", "haiku"] : ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"]).map(
-                (m) => (
-                  <option key={m} value={m} />
-                ),
-              )}
-            </datalist>
+            {loading ? (
+              <p className="field-note">Codex CLI からモデル一覧を読み込み中…</p>
+            ) : typeof codex === "string" && !claude ? (
+              <p role="alert" className="file-error">
+                {codex} モデル名は直接入力できます。
+              </p>
+            ) : chosen ? (
+              <div className="model-facts">
+                <p>{chosen.description}</p>
+                <dl>
+                  <dt>推論レベル</dt>
+                  <dd>
+                    {chosen.efforts.join(" / ")}
+                    {chosen.defaultEffort && "（既定 " + chosen.defaultEffort + "）"}
+                  </dd>
+                  <dt>Fast</dt>
+                  <dd>{chosen.fast ? "対応" : "非対応"}</dd>
+                </dl>
+                {chosen.note && <p>{chosen.note}</p>}
+              </div>
+            ) : (
+              <p className="field-note">
+                {typed
+                  ? "一覧にないモデルです。推論レベルと Fast の対応は CLI の実行時に決まります。"
+                  : "CLI の既定モデルを使用します。モデルを選ぶと、選べる推論レベルと Fast の対応を表示します。"}
+              </p>
+            )}
             <label>
               推論レベル（effort）
-              <select value={s.effort} onChange={(e) => set({ ...s, effort: e.target.value })}>
-                {efforts[s.provider].map((k) => (
+              <select
+                value={s.effort}
+                aria-invalid={effortUnsupported}
+                onChange={(e) => set({ ...s, effort: e.target.value })}
+              >
+                <option value="default">
+                  CLI の既定値{chosen?.defaultEffort && "（" + chosen.defaultEffort + "）"}
+                </option>
+                {levelsOffered.map((k) => (
                   <option value={k} key={k}>
-                    {k === "default" ? "CLI の既定値" : k}
+                    {k}
                   </option>
                 ))}
+                {effortUnsupported && <option value={s.effort}>{s.effort}（非対応）</option>}
               </select>
             </label>
+            {effortUnsupported && (
+              <p role="alert" className="file-error">
+                {chosen ? chosen.name : "このプロバイダー"} は推論レベル {s.effort}{" "}
+                に対応していません。別のレベルを選んでください。
+              </p>
+            )}
             <fieldset>
               <legend>処理速度</legend>
               <div className="choices">
@@ -212,6 +309,8 @@ export function Preferences({
                     type="button"
                     key={v}
                     aria-pressed={s.speed === v}
+                    disabled={v === "fast" && fastUnsupported && s.speed !== "fast"}
+                    title={v === "fast" && fastUnsupported ? "このモデルは Fast に非対応です" : ""}
                     onClick={() => set({ ...s, speed: v })}
                   >
                     {v === "fast" ? <Zap size={16} /> : <Gauge size={16} />}{" "}
@@ -220,6 +319,11 @@ export function Preferences({
                 ))}
               </div>
             </fieldset>
+            {fastUnsupported && s.speed === "fast" && (
+              <p role="alert" className="file-error">
+                {chosen.name} は Fast に対応していません。標準を選んでください。
+              </p>
+            )}
             <label>
               応答の待ち時間（秒）
               <input

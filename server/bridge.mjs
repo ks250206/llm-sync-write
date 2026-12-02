@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { validSettings } from "../src/settings.ts";
+import { codexModels, validSettings } from "../src/settings.ts";
 import { plainText } from "./plain.mjs";
 
 const instructions =
@@ -17,6 +17,7 @@ const complexityGuidance = [
 ];
 const MAX_TEXT = 32000;
 const MAX_PARAGRAPHS = 200;
+const MAX_OFFERED = 30;
 class RequestError extends Error {
   constructor(status, message, code) {
     super(message);
@@ -43,7 +44,16 @@ function parseAnswer(value) {
 }
 
 export function validate(body) {
-  const { operation, lang, text, selection, settings, paragraphs, reference } = body ?? {};
+  const { operation, lang, text, selection, settings, paragraphs, reference, exclude } = body ?? {};
+  // Optional for suggestions: candidates already shown, so a further request adds new ones.
+  if (
+    exclude !== undefined &&
+    (operation === "translate" ||
+      !Array.isArray(exclude) ||
+      exclude.length > MAX_OFFERED ||
+      !exclude.every((e) => typeof e === "string" && e && e.length <= MAX_TEXT))
+  )
+    throw new RequestError(400, "表示済みの候補を確認してください。");
   // Optional paragraph-level translation: the changed paragraphs and the existing translation.
   const partial = paragraphs !== undefined || reference !== undefined;
   if (
@@ -119,7 +129,16 @@ export function cliArgs(settings, outputFile) {
   ];
 }
 
-export function promptFor({ operation, lang, text, selection, settings, paragraphs, reference }) {
+export function promptFor({
+  operation,
+  lang,
+  text,
+  selection,
+  settings,
+  paragraphs,
+  reference,
+  exclude,
+}) {
   const language = lang === "ja" ? "Japanese" : "English";
   const other = lang === "ja" ? "English" : "Japanese";
   const task =
@@ -128,7 +147,11 @@ export function promptFor({ operation, lang, text, selection, settings, paragrap
         language +
         " alternatives for the selected " +
         (operation === "word" ? "word or phrase" : "sentence") +
-        ' in context. Each replacement must fit in place verbatim. Use short Japanese labels describing the difference. Return {"options":[{"label":"...","text":"..."}]}.'
+        " in context. Each replacement must fit in place verbatim." +
+        (exclude?.length
+          ? " The author has already seen the alternatives in already_offered: offer three that differ from each of them in wording or structure."
+          : "") +
+        ' Use short Japanese labels describing the difference. Return {"options":[{"label":"...","text":"..."}]}.'
       : paragraphs
         ? "Translate only the listed paragraphs of the manuscript into " +
           other +
@@ -149,7 +172,7 @@ export function promptFor({ operation, lang, text, selection, settings, paragrap
     JSON.stringify(
       paragraphs
         ? { manuscript: text, existing_translation: reference, paragraphs }
-        : { manuscript: text, selected: selection },
+        : { manuscript: text, selected: selection, already_offered: exclude },
     ),
   ].join("\n");
 }
@@ -237,7 +260,8 @@ export async function generate(body, signal, timeoutMs = body.settings.timeout *
         .slice(0, 3)
         .filter((o) => typeof o?.label === "string" && typeof o.text === "string")
         .map((o) => ({ label: plainText(o.label), text: plainText(o.text) }))
-        .filter((o) => o.text && o.text.length <= MAX_TEXT && o.label);
+        .filter((o) => o.text && o.text.length <= MAX_TEXT && o.label)
+        .filter((o) => !body.exclude?.includes(o.text));
       if (options.length) return { options };
     }
     throw unusable();
@@ -255,27 +279,70 @@ export async function generate(body, signal, timeoutMs = body.settings.timeout *
   }
 }
 
+// The models the installed Codex CLI offers, with the effort levels and speed each accepts.
+// The CLI refreshes its catalog when it can; the copy bundled with it is the fallback.
+export async function listModels() {
+  const catalog = (extra) =>
+    new Promise((resolve, reject) =>
+      execFile(
+        "codex",
+        ["debug", "models", ...extra],
+        { timeout: 15000, maxBuffer: 32 * 1024 * 1024, windowsHide: true },
+        (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      ).stdin?.end(),
+    );
+  let models = [];
+  try {
+    models = codexModels(JSON.parse(await catalog([]).catch(() => catalog(["--bundled"]))));
+  } catch (error) {
+    if (error.code === "ENOENT")
+      throw new RequestError(
+        503,
+        "codex CLI が見つかりません。端末にインストールしてログインしてください。",
+      );
+  }
+  if (!models.length)
+    throw new RequestError(
+      502,
+      "Codex CLI からモデル一覧を取得できませんでした。CLI を更新すると表示できます。",
+    );
+  return { models };
+}
+
+// Only this app's own page, served from this machine, may start a CLI.
+function guard(req) {
+  const host = new URL("http://" + req.headers.host).hostname;
+  const allowedHosts = [
+    "localhost",
+    "127.0.0.1",
+    "[::1]",
+    process.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS,
+  ];
+  if (!allowedHosts.includes(host))
+    throw new RequestError(403, "このホストからの AI 接続は許可されていません。");
+  const origin = req.headers.origin;
+  if ((origin && new URL(origin).host !== req.headers.host) || req.headers["x-syncwrite"] !== "1")
+    throw new RequestError(403, "同じ画面から再試行してください。");
+}
+
 export async function writingApi(req, res, next) {
-  if (req.url?.split("?")[0] !== "/api/write") return next();
+  const path = req.url?.split("?")[0];
+  if (path !== "/api/write" && path !== "/api/models") return next();
   const controller = new AbortController();
   res.on("close", () => controller.abort());
+  const reply = (status, value) =>
+    res
+      .writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" })
+      .end(JSON.stringify(value));
   try {
+    if (path === "/api/models") {
+      if (req.method !== "GET") throw new RequestError(405, "GET が必要です。");
+      guard(req);
+      return reply(200, await listModels());
+    }
     if (req.method !== "POST") throw new RequestError(405, "POST が必要です。");
-    const host = new URL("http://" + req.headers.host).hostname;
-    const allowedHosts = [
-      "localhost",
-      "127.0.0.1",
-      "[::1]",
-      process.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS,
-    ];
-    if (!allowedHosts.includes(host))
-      throw new RequestError(403, "このホストからの AI 接続は許可されていません。");
-    const origin = req.headers.origin;
-    if (
-      (origin && new URL(origin).host !== req.headers.host) ||
-      req.headers["x-syncwrite"] !== "1" ||
-      !req.headers["content-type"]?.startsWith("application/json")
-    )
+    guard(req);
+    if (!req.headers["content-type"]?.startsWith("application/json"))
       throw new RequestError(403, "同じ画面から再試行してください。");
     const chunks = [];
     let bytes = 0;
@@ -291,20 +358,14 @@ export async function writingApi(req, res, next) {
       throw new RequestError(400, "リクエスト形式を確認してください。");
     }
     validate(body);
-    const answer = await generate(body, controller.signal);
-    res
-      .writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" })
-      .end(JSON.stringify(answer));
+    reply(200, await generate(body, controller.signal));
   } catch (error) {
     if (!res.destroyed)
-      res
-        .writeHead(error.status ?? 502, { "Content-Type": "application/json" })
-        .end(
-          JSON.stringify(
-            error.status
-              ? { error: error.message, code: error.code }
-              : { error: "AI リクエストを処理できませんでした。再試行してください。" },
-          ),
-        );
+      reply(
+        error.status ?? 502,
+        error.status
+          ? { error: error.message, code: error.code }
+          : { error: "AI リクエストを処理できませんでした。再試行してください。" },
+      );
   }
 }

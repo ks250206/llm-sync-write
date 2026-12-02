@@ -14,6 +14,7 @@ import {
   Lightbulb,
   LoaderCircle,
   Pencil,
+  Plus,
   RefreshCw,
   Settings2,
   Sparkles,
@@ -53,6 +54,8 @@ import {
 import { FilesDialog, HistoryDialog } from "./ProjectDialogs";
 
 const language = (l: Lang) => (l === "ja" ? "日本語" : "英語");
+// The bridge accepts this many shown candidates when asked for different ones.
+const maxOptions = 30;
 export default function App() {
   const [initial] = useState(loadProject);
   const [draft, setDraft] = useState(initial.draft);
@@ -68,6 +71,9 @@ export default function App() {
   const [options, setOptions] = useState<Option[]>([]);
   const [assistState, setAssistState] = useState("");
   const [attempt, retryAssist] = useState(0);
+  // Further candidates for the same selection: "", "loading", or an error message.
+  const [moreState, setMoreState] = useState("");
+  const moreRequest = useRef<AbortController | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState("");
   const [saveError, setSaveError] = useState(false);
@@ -98,6 +104,8 @@ export default function App() {
   useEffect(() => {
     setOptions([]);
     setAssistState("");
+    moreRequest.current?.abort();
+    setMoreState("");
     if (!lang || !selected.trim()) return;
     const demo = defaultStyle(settings) && sampleOptions(lang, mode, selected);
     if (demo) {
@@ -222,6 +230,33 @@ export default function App() {
     const target = locate(current.current[lang], lang, anchor, focus);
     setSel(target);
     if (focus > anchor) setMode("word");
+  }
+  async function more() {
+    if (!lang || !selected) return;
+    const controller = new AbortController();
+    moreRequest.current = controller;
+    setMoreState("loading");
+    try {
+      const shown = { exclude: options.map((o) => o.text) };
+      const result = await requestAI(
+        mode,
+        lang,
+        context,
+        selected,
+        settings,
+        controller.signal,
+        shown,
+      );
+      if (controller.signal.aborted) return;
+      setOptions((prev) => [
+        ...prev,
+        ...result.options.filter((o) => !prev.some((p) => p.text === o.text)),
+      ]);
+      setMoreState("");
+    } catch (err) {
+      if (!controller.signal.aborted)
+        setMoreState(err instanceof Error ? err.message : "候補を取得できませんでした。");
+    }
   }
   function apply(option: Option) {
     if (!sel || !selected || current.current[sel.lang] !== context) return;
@@ -403,22 +438,43 @@ export default function App() {
               </p>
             </div>
             {options.length > 0 ? (
-              <div className="candidate-grid">
-                {options.map((o, i) => (
+              <>
+                <div className="candidate-grid">
+                  {options.map((o, i) => (
+                    <button
+                      key={i}
+                      className="candidate"
+                      onClick={() => apply(o)}
+                      title="この候補を適用"
+                    >
+                      <span className="candidate-top">
+                        <span className="candidate-label">{o.label}</span>
+                        <ArrowRight size={15} />
+                      </span>
+                      <span lang={sel?.lang}>{o.text}</span>
+                    </button>
+                  ))}
+                </div>
+                {moreState && moreState !== "loading" && (
+                  <div className="assist-message" role="alert">
+                    {moreState}
+                  </div>
+                )}
+                {options.length < maxOptions && (
                   <button
-                    key={i}
-                    className="candidate"
-                    onClick={() => apply(o)}
-                    title="この候補を適用"
+                    className="outline-button more-button"
+                    disabled={moreState === "loading"}
+                    onClick={() => void more()}
                   >
-                    <span className="candidate-top">
-                      <span className="candidate-label">{o.label}</span>
-                      <ArrowRight size={15} />
-                    </span>
-                    <span lang={sel?.lang}>{o.text}</span>
+                    {moreState === "loading" ? (
+                      <LoaderCircle size={14} className="spin" />
+                    ) : (
+                      <Plus size={14} />
+                    )}
+                    {moreState === "loading" ? "候補を生成中…" : "もっと候補を出す"}
                   </button>
-                ))}
-              </div>
+                )}
+              </>
             ) : assistState === "loading" ? (
               <div role="status" className="assist-message">
                 <LoaderCircle size={18} className="spin" />
@@ -509,7 +565,7 @@ export default function App() {
               表現を推敲
             </h3>
             <p>
-              文をクリックして言い換え候補を表示します。単語をドラッグで選ぶと単語候補に切り替わります。候補をクリックすると原稿に適用し、訳を更新します。
+              文をクリックして言い換え候補を表示します。単語をドラッグで選ぶと単語候補に切り替わります。「もっと候補を出す」で別の候補を追加できます。候補をクリックすると原稿に適用し、訳を更新します。
             </p>
             <h3>
               <Zap size={17} />

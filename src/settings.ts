@@ -1,7 +1,84 @@
+// "minimal" stays valid for settings saved with older Codex models; no current model offers it.
 export const efforts = {
-  codex: ["default", "minimal", "low", "medium", "high", "xhigh"],
+  codex: ["default", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
   claude: ["default", "low", "medium", "high", "xhigh", "max"],
 };
+// What one model accepts, shown in the settings so only valid combinations can be picked.
+export type ModelChoice = {
+  id: string;
+  name: string;
+  description: string;
+  efforts: string[];
+  defaultEffort: string;
+  fast: boolean;
+  note?: string;
+};
+// Claude Code has no command that lists its models, so this follows its documentation
+// (model configuration and fast mode pages, read 2026-12-02). Each alias tracks the newest
+// model of its family, which keeps the list valid across releases.
+const claudeEfforts = ["low", "medium", "high", "xhigh", "max"];
+export const claudeModels: ModelChoice[] = [
+  {
+    id: "opus",
+    name: "Opus",
+    description: "複雑な推論向けの最新 Opus。契約アカウントの既定モデルです。",
+    efforts: claudeEfforts,
+    defaultEffort: "medium",
+    fast: true,
+  },
+  {
+    id: "fable",
+    name: "Fable",
+    description: "最も難しく長い作業向けの最新 Fable。",
+    efforts: claudeEfforts,
+    defaultEffort: "medium",
+    fast: true,
+    note: "Fable の Fast は、Claude Code で Fable を使用中に /fast を一度有効にした場合だけ適用されます。",
+  },
+  {
+    id: "sonnet",
+    name: "Sonnet",
+    description: "日常的な作業向けの最新 Sonnet。",
+    efforts: claudeEfforts,
+    defaultEffort: "medium",
+    fast: false,
+  },
+  {
+    id: "haiku",
+    name: "Haiku",
+    description: "単純な作業向けの高速・低コストな Haiku。",
+    efforts: claudeEfforts,
+    defaultEffort: "medium",
+    fast: false,
+  },
+];
+// Reads the catalog printed by `codex debug models` and keeps the models its picker lists.
+export function codexModels(catalog: unknown): ModelChoice[] {
+  const list = (catalog as { models?: unknown } | null)?.models;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((m) => {
+    if (!m || m.visibility !== "list" || typeof m.slug !== "string" || !validModel(m.slug))
+      return [];
+    const levels: unknown[] = Array.isArray(m.supported_reasoning_levels)
+      ? m.supported_reasoning_levels.map((l: { effort?: unknown } | null) => l?.effort)
+      : [];
+    const supported = efforts.codex.filter((e) => e !== "default" && levels.includes(e));
+    const tiers: unknown[] = Array.isArray(m.service_tiers) ? m.service_tiers : [];
+    return [
+      {
+        id: m.slug,
+        name: typeof m.display_name === "string" ? m.display_name : m.slug,
+        description: typeof m.description === "string" ? m.description : "",
+        efforts: supported,
+        defaultEffort: supported.includes(m.default_reasoning_level)
+          ? m.default_reasoning_level
+          : "",
+        // The app requests Fast as service tier "priority".
+        fast: tiers.some((t) => (t as { id?: unknown } | null)?.id === "priority"),
+      },
+    ];
+  });
+}
 export const levels = ["とても平易", "平易", "標準", "やや高度", "高度"];
 export type Settings = {
   provider: "codex" | "claude";

@@ -662,6 +662,35 @@ dialog::backdrop {
   gap: 6px;
   align-items: flex-start;
 }
+.more-button {
+  margin-top: 12px;
+}
+.model-facts {
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #f7f9fd;
+  font-size: 12px;
+  line-height: 1.8;
+  color: #445676;
+}
+.model-facts dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 12px;
+  margin: 3px 0 0;
+}
+.model-facts dt {
+  font-weight: 600;
+  color: #2a3449;
+}
+.model-facts dd {
+  margin: 0;
+}
+.choices button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .field-note svg {
   flex: none;
   margin-top: 4px;
