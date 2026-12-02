@@ -7,7 +7,9 @@ import {
   claudeModels,
   efforts,
   levels,
+  idleMax,
   timeoutRange,
+  validIdle,
   validModel,
   validTimeout,
 } from "./settings";
@@ -66,6 +68,10 @@ export function Preferences({
   const model = s.model.trim();
   const modelError = checked && !validModel(model);
   const timeoutError = checked && !validTimeout(s.timeout);
+  // Kept as typed: 0 is a valid choice here, so an emptied field must not read as 0.
+  const [idleText, setIdleText] = useState(String(value.idle));
+  const idle = idleText.trim() ? Number(idleText) : NaN;
+  const idleError = checked && !validIdle(idle);
   // Codex reports its own models; `null` while loading, a message when it cannot.
   const [codex, setCodex] = useState<ModelChoice[] | string | null>(null);
   const [custom, setCustom] = useState(false);
@@ -104,12 +110,12 @@ export function Preferences({
         onSubmit={(e) => {
           e.preventDefault();
           // These fields are unmounted on the other tab, so validate here, not in the browser.
-          if (!validModel(model) || !validTimeout(s.timeout)) {
+          if (!validModel(model) || !validTimeout(s.timeout) || !validIdle(idle)) {
             setChecked(true);
             setTab("model");
             return;
           }
-          save({ ...s, model }, translate && canTranslate);
+          save({ ...s, model, idle }, translate && canTranslate);
         }}
       >
         <div className="pref-tabs">
@@ -345,6 +351,29 @@ export function Preferences({
             ) : (
               <p className="field-note">
                 1 回の翻訳・提案を待つ上限です。長い原稿や高い推論レベルでは延ばしてください。
+              </p>
+            )}
+            <label>
+              入力が止まってから同期するまで（秒）
+              <input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                max={idleMax}
+                step={0.5}
+                value={idleText}
+                aria-invalid={idleError}
+                onChange={(e) => setIdleText(e.target.value)}
+              />
+            </label>
+            {idleError ? (
+              <p role="alert" className="file-error">
+                0〜{idleMax} 秒の数値で入力してください。
+              </p>
+            ) : (
+              <p className="field-note">
+                入力がこの秒数止まると翻訳を始めます。0
+                にすると、入力欄の外をクリックしたときと貼り付けたときだけ同期します。
               </p>
             )}
             <p className="field-note">

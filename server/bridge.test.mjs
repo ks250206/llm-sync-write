@@ -27,6 +27,9 @@ test("validates models, per-provider effort and selected text before invoking a 
     { operation: "word", selection: "missing" },
     { settings: { ...settings, timeout: 5 } },
     { settings: { ...settings, timeout: 90.5 } },
+    { settings: { ...settings, idle: -1 } },
+    { settings: { ...settings, idle: 61 } },
+    { settings: { ...settings, idle: "2" } },
     { paragraphs: ["研究原稿"] },
     { paragraphs: ["別の段落"], reference: "" },
     { paragraphs: [], reference: "" },
@@ -40,7 +43,9 @@ test("validates models, per-provider effort and selected text before invoking a 
   for (const model of ["", "gpt-5.5", "org/model:tag_1"]) assert.ok(validModel(model));
   for (const model of ["my model", "-x", "a".repeat(101)]) assert.ok(!validModel(model));
   validate({ ...body, paragraphs: ["研究原稿"], reference: "manuscript" });
-  const { timeout: _, ...older } = settings;
+  validate({ ...body, settings: { ...settings, idle: 0 } });
+  validate({ ...body, settings: { ...settings, idle: 1.5 } });
+  const { timeout: _, idle: __, ...older } = settings;
   assert.deepEqual(readSettings({ ...older, dialect: "UK" }), { ...settings, dialect: "UK" });
   assert.equal(readSettings({ ...settings, timeout: 0 }), null);
 });

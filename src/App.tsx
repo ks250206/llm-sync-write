@@ -53,8 +53,6 @@ const language = (l: Lang) => (l === "ja" ? "日本語" : "英語");
 const maxOptions = 30;
 // And this many pieces of text in one partial translation.
 const maxJobs = 200;
-// A pause in typing this long starts a sync, like leaving the pane does.
-const idleMs = 2000;
 export default function App() {
   const [initial] = useState(loadProject);
   const [draft, setDraft] = useState(initial.draft);
@@ -326,13 +324,14 @@ export default function App() {
     scripted.current[to] = performance.now() + 250;
     target.scrollBy(b.top - top);
   }
-  // Sync once typing has paused. Text still being composed by an input method is not final,
-  // so the wait starts over when the composition ends.
+  // Sync once typing has paused for the time set in the settings. Text still being composed
+  // by an input method is not final, so the wait starts over when the composition ends.
   function syncWhenIdle(lang: Lang) {
     clearTimeout(idle.current);
+    if (!settings.idle) return;
     idle.current = window.setTimeout(() => {
       if (!composing.current) void sync(lang);
-    }, idleMs);
+    }, settings.idle * 1000);
   }
   // A click, or Alt+Enter, opens the rewrite menu at that sentence. A dragged range is taken
   // as it is. Moving the caret with the keys only keeps the other pane alongside.
@@ -659,8 +658,8 @@ export default function App() {
               日英を同期
             </h3>
             <p>
-              どちらかのペインを編集すると反対側に翻訳されます。入力が 2
-              秒止まったとき、入力欄の外をクリックしたとき、文章を貼り付けたときに翻訳を始めます。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で訳が変わった箇所は緑の文字と下線で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
+              どちらかのペインを編集すると反対側に翻訳されます。入力がしばらく止まったとき、入力欄の外をクリックしたとき、文章を貼り付けたときに翻訳を始めます。止まってから待つ秒数は「AI
+              設定」で変えられます。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で訳が変わった箇所は緑の文字と下線で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
             </p>
             <h3>
               <Sparkles size={17} />

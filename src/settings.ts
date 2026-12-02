@@ -89,6 +89,7 @@ export type Settings = {
   complexity: number;
   instructions: string;
   timeout: number;
+  idle: number;
 };
 export const defaults: Settings = {
   provider: "codex",
@@ -99,7 +100,12 @@ export const defaults: Settings = {
   complexity: 2,
   instructions: "",
   timeout: 120,
+  idle: 2,
 };
+// Seconds without typing before a sync starts; 0 leaves it to a blur or a paste.
+export const idleMax = 60;
+export const validIdle = (seconds: unknown) =>
+  typeof seconds === "number" && seconds >= 0 && seconds <= idleMax;
 // Seconds to wait for one CLI response.
 export const timeoutRange = { min: 30, max: 3600 };
 export const validTimeout = (seconds: unknown) =>
@@ -124,7 +130,8 @@ export function validSettings(value: unknown): value is Settings {
     s.complexity <= 5 &&
     typeof s.instructions === "string" &&
     s.instructions.length <= 3000 &&
-    validTimeout(s.timeout)
+    validTimeout(s.timeout) &&
+    validIdle(s.idle)
   );
 }
 // Settings saved before a field existed take that field's default.
