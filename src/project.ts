@@ -101,7 +101,7 @@ export function loadProject(): Project {
   }
 }
 export function snapshot(draft: Draft, label: string): Snapshot {
-  // A synced draft keeps `base` only to highlight its last changes; history can do without.
+  // A synced draft keeps `base` only to highlight what the sync wrote; history can do without.
   const { base: _, ...synced } = draft;
   return {
     id: crypto.randomUUID(),

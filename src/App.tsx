@@ -81,15 +81,14 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [marking, setMarking] = useState(true);
-  // What each pane changed since the pair recorded before the latest edits.
-  const { base, ja, en } = draft;
-  const changes = useMemo(
-    () => ({
-      ja: marking && base ? changedRanges(base.ja, ja, "ja") : [],
-      en: marking && base ? changedRanges(base.en, en, "en") : [],
-    }),
-    [marking, base, ja, en],
-  );
+  // What the last sync wrote into each pane. A pane with unsynced edits holds the author's
+  // own typing, which is not marked.
+  const { base, ja, en, dirty } = draft;
+  const changes = useMemo(() => {
+    const written = (l: Lang, now: string) =>
+      marking && base && !dirty.includes(l) ? changedRanges(base[l], now, l) : [];
+    return { ja: written("ja", ja), en: written("en", en) };
+  }, [marking, base, dirty, ja, en]);
   const translation = useRef<AbortController | null>(null);
   const start = sel?.[mode === "word" ? "wordStart" : "start"] ?? 0;
   const end = sel?.[mode === "word" ? "wordEnd" : "end"] ?? 0;
@@ -241,8 +240,15 @@ export default function App() {
         throw new Error(
           "翻訳結果が 1 ペインの上限 32,000 文字を超えました。原稿を分割してください。",
         );
-      // `base` stays, so both panes keep showing what this round changed.
-      update({ ...current.current, [opposite(lang)]: text, dirty: [] });
+      // `base` keeps the translation as it was, so its pane shows what this sync wrote. The
+      // source side is brought up to date: the author's own edits are not marked.
+      const now = current.current;
+      update({
+        ...now,
+        [opposite(lang)]: text,
+        dirty: [],
+        base: now.base && { ...now.base, [lang]: now[lang] },
+      });
       setSel((previous) => (previous?.lang === opposite(lang) ? null : previous));
     } catch (err) {
       if (!controller.signal.aborted)
@@ -383,7 +389,7 @@ export default function App() {
                 className="outline-button"
                 aria-pressed={marking}
                 aria-label="変更箇所をハイライト"
-                title="前回の同期から変わった箇所をハイライト"
+                title="前回の同期で訳が変わった箇所をハイライト"
                 onClick={() => setMarking((on) => !on)}
               >
                 <Highlighter size={15} />
@@ -598,7 +604,7 @@ export default function App() {
               日英を同期
             </h3>
             <p>
-              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。段落は空行で区切ります。変更した段落だけを翻訳し、ほかの段落の訳は保ちます。前回の同期から変わった箇所は黄色で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
+              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。段落は空行で区切ります。変更した段落だけを翻訳し、ほかの段落の訳は保ちます。同期で訳が変わった箇所は黄色で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
             </p>
             <h3>
               <Sparkles size={17} />

@@ -4,7 +4,8 @@ export type Option = { label: string; text: string };
 import type { ModelChoice, Settings } from "./settings";
 export type Pair = { ja: string; en: string };
 // `base` is the pair as it was before the latest round of edits: the reference for
-// translating only what changed, and for highlighting the changes afterwards.
+// translating only what changed. After a sync it keeps the earlier translation, to
+// highlight what the sync wrote.
 export type Draft = Pair & { title: string; dirty: Lang[]; base?: Pair };
 export const opposite = (lang: Lang): Lang => (lang === "ja" ? "en" : "ja");
 const pairs = [
