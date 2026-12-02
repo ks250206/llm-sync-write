@@ -2,7 +2,9 @@ export type Lang = "ja" | "en";
 export type Mode = "sentence" | "word";
 export type Option = { label: string; text: string };
 import type { Settings } from "./settings";
-export type Draft = { title: string; ja: string; en: string; dirty: Lang[] };
+export type Pair = { ja: string; en: string };
+// `base` is the pair as it was when both panes last matched; kept while an edit is unsynced.
+export type Draft = Pair & { title: string; dirty: Lang[]; base?: Pair };
 export const opposite = (lang: Lang): Lang => (lang === "ja" ? "en" : "ja");
 const pairs = [
   [
@@ -147,6 +149,13 @@ export function locate(text: string, lang: Lang, anchor: number, end: number): S
   };
 }
 
+export class AIError extends Error {
+  code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
 export async function requestAI(
   operation: "translate" | Mode,
   lang: Lang,
@@ -154,14 +163,24 @@ export async function requestAI(
   selection: string,
   settings: Settings,
   signal: AbortSignal,
+  // Translate only these paragraphs of `text`, consistent with the existing translation.
+  partial?: { paragraphs: string[]; reference: string },
 ) {
-  const res = await fetch("/api/write", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-SyncWrite": "1" },
-    signal,
-    body: JSON.stringify({ operation, lang, text, selection, settings }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "AI に接続できませんでした。");
-  return data as { text: string; options: Option[] };
+  let res: Response;
+  try {
+    res = await fetch("/api/write", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-SyncWrite": "1" },
+      signal,
+      body: JSON.stringify({ operation, lang, text, selection, settings, ...partial }),
+    });
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new AIError(
+      "AI 接続に到達できません。pnpm dev または pnpm preview で起動しているか確認してください。",
+    );
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new AIError(data?.error || "AI に接続できませんでした。", data?.code);
+  return data as { text: string; options: Option[]; paragraphs: string[] };
 }

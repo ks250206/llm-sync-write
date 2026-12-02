@@ -4,9 +4,9 @@ import { createServer } from "node:http";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, delimiter } from "node:path";
 import { tmpdir } from "node:os";
-import { cliArgs, promptFor, validate, writingApi } from "./bridge.mjs";
+import { cliArgs, generate, promptFor, validate, writingApi } from "./bridge.mjs";
 
-import { defaults as settings } from "../src/settings.ts";
+import { defaults as settings, readSettings, validModel } from "../src/settings.ts";
 import { plainText } from "./plain.mjs";
 const body = { operation: "translate", lang: "ja", text: "研究原稿", settings };
 
@@ -18,8 +18,20 @@ test("validates models, per-provider effort and selected text before invoking a 
     { settings: { ...settings, provider: "codex", effort: "max" } },
     { text: "x".repeat(32001) },
     { operation: "word", selection: "missing" },
+    { settings: { ...settings, timeout: 5 } },
+    { settings: { ...settings, timeout: 90.5 } },
+    { paragraphs: ["研究原稿"] },
+    { paragraphs: ["別の段落"], reference: "" },
+    { paragraphs: [], reference: "" },
+    { operation: "word", selection: "研究", paragraphs: ["研究原稿"], reference: "" },
   ])
     assert.throws(() => validate({ ...body, ...invalid }));
+  for (const model of ["", "gpt-5.5", "org/model:tag_1"]) assert.ok(validModel(model));
+  for (const model of ["my model", "-x", "a".repeat(101)]) assert.ok(!validModel(model));
+  validate({ ...body, paragraphs: ["研究原稿"], reference: "manuscript" });
+  const { timeout: _, ...older } = settings;
+  assert.deepEqual(readSettings({ ...older, dialect: "UK" }), { ...settings, dialect: "UK" });
+  assert.equal(readSettings({ ...settings, timeout: 0 }), null);
 });
 
 test("all operations honour role, English variety, complexity and author instructions", () => {
@@ -48,6 +60,21 @@ test("all operations honour role, English variety, complexity and author instruc
   }
 });
 
+test("a paragraph request lists only the changed paragraphs beside the existing translation", () => {
+  const prompt = promptFor({
+    ...body,
+    text: "研究原稿\n\n第二段落",
+    paragraphs: ["第二段落"],
+    reference: "Manuscript",
+  });
+  assert.match(prompt, /only the listed paragraphs.*into English.*exactly 1 items/);
+  assert.deepEqual(JSON.parse(prompt.split("\n").pop()), {
+    manuscript: "研究原稿\n\n第二段落",
+    existing_translation: "Manuscript",
+    paragraphs: ["第二段落"],
+  });
+});
+
 test("cleans model output while preserving scientific notation, ratios and paragraph breaks", () => {
   assert.equal(
     plainText("  **H₂O**  at\u00a010⁻³  mol L⁻¹.\n\n\n面積 は　2 m²。\u200b"),
@@ -57,6 +84,13 @@ test("cleans model output while preserving scientific notation, ratios and parag
   assert.equal(
     plainText("## Result\n_Both_ use x_i * y_i and [12]."),
     "Result\nBoth use x_i * y_i and [12].",
+  );
+  for (const kept of ["$a^*$ and $b^*$", "p < 0.05 (*) and p < 0.01 (*)", "a * b * c"])
+    assert.equal(plainText(kept), kept);
+  assert.equal(plainText("*in situ* と *重要* な 点"), "in situ と重要な点");
+  assert.equal(
+    plainText("サーバー 構成 と データ 解析。 次の 文"),
+    "サーバー構成とデータ解析。次の文",
   );
 });
 test("forwards model, effort and speed in each CLI's syntax", () => {
@@ -87,9 +121,13 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
         "const fs = require('node:fs');",
         "const input = fs.readFileSync(0,'utf8');",
         "if (!input.includes('研究原稿')) process.exit(1);",
-        "const output = JSON.stringify(input.includes('selected word') ? {options:[{label:'簡潔',text:'原稿'}]} : {text:'manuscript'});",
+        "const data = JSON.parse(input.trim().split('\\n').pop());",
+        "const parts = (data.paragraphs ?? []).map((p) => '訳:' + p + '\\n\\n続き').slice(input.includes('段落不足') ? 1 : 0);",
+        "let output = JSON.stringify(data.paragraphs ? {paragraphs:parts} : input.includes('selected word') ? {options:[{label:'簡潔',text:'原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : 'manuscript'});",
+        "if (input.includes('前置き')) output = 'Here is the JSON.\\n\\x60\\x60\\x60json\\n' + output + '\\n\\x60\\x60\\x60';",
         "const i=process.argv.indexOf('--output-last-message');",
-        "if(i<0) process.stdout.write(output); else fs.writeFileSync(process.argv[i+1],output);",
+        "const write=()=>i<0 ? process.stdout.write(output) : fs.writeFileSync(process.argv[i+1],output);",
+        "if (input.includes('低速')) setTimeout(write, 5000); else write();",
       ].join("\n"),
     );
     await chmod(path, 0o755);
@@ -111,7 +149,28 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
     assert.deepEqual(await (await send({ ...req, operation: "word", selection: "研究" })).json(), {
       options: [{ label: "簡潔", text: "原稿" }],
     });
+    const wrapped = await send({ ...req, text: "研究原稿 前置き" });
+    assert.deepEqual(await wrapped.json(), { text: "manuscript" });
+    const oversized = await send({ ...req, text: "研究原稿 長文" });
+    assert.equal(oversized.status, 422);
+    assert.match((await oversized.json()).error, /32,000 文字/);
+    // Paragraph-level translation returns one cleaned paragraph per requested paragraph.
+    const partial = { ...req, text: "研究原稿\n\n第二段落", reference: "manuscript" };
+    assert.deepEqual(await (await send({ ...partial, paragraphs: ["第二段落"] })).json(), {
+      paragraphs: ["訳:第二段落\n続き"],
+    });
+    const short = await send({
+      ...partial,
+      text: "研究原稿\n\n段落不足",
+      paragraphs: ["段落不足"],
+    });
+    assert.equal(short.status, 502);
+    assert.equal((await short.json()).code, "output");
   }
+  await assert.rejects(generate({ ...body, text: "研究原稿 低速" }, undefined, 300), {
+    status: 504,
+    message: /秒以内/,
+  });
   assert.equal((await send(body, { origin: "https://elsewhere.example" })).status, 403);
   assert.equal((await send(body, { "X-SyncWrite": "" })).status, 403);
 });

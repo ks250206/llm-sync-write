@@ -22,6 +22,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  AIError,
   initialDraft,
   initialRange,
   locate,
@@ -38,6 +39,7 @@ import {
 import { Wave } from "./Wave";
 import { Dialog, Preferences } from "./Dialog";
 import { Pane } from "./Pane";
+import { planSync } from "./paragraphs";
 
 import { defaultStyle, type Settings } from "./settings";
 import {
@@ -75,7 +77,8 @@ export default function App() {
   const translation = useRef<AbortController | null>(null);
   const start = sel?.[mode === "word" ? "wordStart" : "start"] ?? 0;
   const end = sel?.[mode === "word" ? "wordEnd" : "end"] ?? 0;
-  const context = sel ? draft[sel.lang] : "";
+  const lang = sel?.lang;
+  const context = lang ? draft[lang] : "";
   const selected = context.slice(start, end);
 
   useEffect(() => {
@@ -96,8 +99,8 @@ export default function App() {
   useEffect(() => {
     setOptions([]);
     setAssistState("");
-    if (!sel || !selected.trim()) return;
-    const demo = defaultStyle(settings) && sampleOptions(sel.lang, mode, selected);
+    if (!lang || !selected.trim()) return;
+    const demo = defaultStyle(settings) && sampleOptions(lang, mode, selected);
     if (demo) {
       setOptions(demo);
       return;
@@ -106,14 +109,7 @@ export default function App() {
     setAssistState("loading");
     const timer = setTimeout(async () => {
       try {
-        const result = await requestAI(
-          mode,
-          sel.lang,
-          context,
-          selected,
-          settings,
-          controller.signal,
-        );
+        const result = await requestAI(mode, lang, context, selected, settings, controller.signal);
         if (!controller.signal.aborted) {
           setOptions(result.options);
           setAssistState("");
@@ -127,7 +123,8 @@ export default function App() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [sel, selected, context, mode, settings, attempt]);
+    // Keyed on the selected range: moving the caret inside a sentence keeps its candidates.
+  }, [lang, start, end, context, mode, settings, attempt]);
 
   function update(next: Draft) {
     current.current = next;
@@ -168,7 +165,34 @@ export default function App() {
     setSyncError("");
     setSel(null);
     const d = current.current;
-    update({ ...d, [lang]: value, dirty: [...new Set([...d.dirty, lang])] });
+    update({
+      ...d,
+      [lang]: value,
+      dirty: [...new Set([...d.dirty, lang])],
+      // The first edit after a sync records the matching pair, to find what changed later.
+      base: d.dirty.length ? d.base : { ja: d.ja, en: d.en },
+    });
+  }
+  // Translate the paragraphs that changed since the panes last matched, or the whole text
+  // when the pair cannot be aligned by paragraph.
+  async function translate(d: Draft, lang: Lang, preferences: Settings, signal: AbortSignal) {
+    const source = d[lang];
+    const sample = defaultStyle(preferences) ? sampleTranslation(lang, source) : undefined;
+    if (sample !== undefined || !source.trim()) return sample ?? "";
+    const reference = d.base?.[opposite(lang)];
+    const plan = d.base && planSync(d.base[lang], d.base[opposite(lang)], source);
+    if (plan && !plan.changed.length) return plan.merge([]);
+    if (plan && reference !== undefined) {
+      try {
+        const partial = { paragraphs: plan.changed, reference };
+        const result = await requestAI("translate", lang, source, "", preferences, signal, partial);
+        return plan.merge(result.paragraphs);
+      } catch (err) {
+        // An answer with the wrong number of paragraphs: translate the whole text instead.
+        if (signal.aborted || !(err instanceof AIError) || err.code !== "output") throw err;
+      }
+    }
+    return (await requestAI("translate", lang, source, "", preferences, signal)).text;
   }
   async function sync(lang: Lang, resolveConflict = false, preferences: Settings = settings) {
     const d = current.current;
@@ -180,13 +204,13 @@ export default function App() {
     setSyncError("");
     setSyncing(true);
     try {
-      const text =
-        (defaultStyle(preferences) ? sampleTranslation(lang, d[lang]) : undefined) ??
-        (d[lang].trim()
-          ? (await requestAI("translate", lang, d[lang], "", preferences, controller.signal)).text
-          : "");
+      const text = await translate(d, lang, preferences, controller.signal);
       if (controller.signal.aborted) return;
-      update({ ...current.current, [opposite(lang)]: text, dirty: [] });
+      if (text.length > 32000)
+        throw new Error(
+          "翻訳結果が 1 ペインの上限 32,000 文字を超えました。原稿を分割してください。",
+        );
+      update({ ...current.current, [opposite(lang)]: text, dirty: [], base: undefined });
       setSel((previous) => (previous?.lang === opposite(lang) ? null : previous));
     } catch (err) {
       if (!controller.signal.aborted)
@@ -330,11 +354,9 @@ export default function App() {
             </div>
           </div>
           {(conflict || syncError) && (
-            <div className={"sync-note " + (syncError || conflict ? "attention" : "")}>
+            <div className="sync-note attention">
               <span>
-                {conflict
-                  ? "両側に編集があります。どちらの原稿から同期しますか？"
-                  : syncError || "編集内容はペインを離れると同期されます。"}
+                {conflict ? "両側に編集があります。どちらの原稿から同期しますか？" : syncError}
               </span>
               {draft.dirty.map((l) => (
                 <button
@@ -452,10 +474,15 @@ export default function App() {
             setSyncing(false);
             setSettings(s);
             setDialog(null);
-            if (regenerate && current.current.ja.trim() && !current.current.dirty.includes("en")) {
+            const d = current.current;
+            if (regenerate && d.ja.trim() && !d.dirty.includes("en")) {
               remember("英文の再生成前");
-              update({ ...current.current, dirty: ["ja"] });
+              // No base: regenerate every paragraph in the new style.
+              update({ ...d, dirty: ["ja"], base: undefined });
               void sync("ja", false, s);
+            } else if ((syncing || syncError) && d.dirty.length === 1) {
+              // Opening this dialog blurs the pane and starts a sync; redo it with the new settings.
+              void sync(d.dirty[0], false, s);
             }
             setToast("AI 設定を保存しました");
           }}
@@ -489,7 +516,7 @@ export default function App() {
               日英を同期
             </h3>
             <p>
-              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。両側を続けて編集した場合は、同期元を選べます。
+              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。段落は空行で区切ります。変更した段落だけを翻訳し、ほかの段落の訳は保ちます。両側を続けて編集した場合は、同期元を選べます。
             </p>
             <h3>
               <Sparkles size={17} />
