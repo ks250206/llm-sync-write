@@ -537,8 +537,10 @@ export default function App() {
                 select={(a, b, menu) => choose(l, a, b, menu)}
                 point={(offset) => point(l, offset)}
                 hover={hover?.lang === l ? hover : null}
-                change={(s, caret) => {
+                change={(s, caret, pasted) => {
                   edit(l, s);
+                  // Pasted text is complete as it is: translate it without waiting for a blur.
+                  if (pasted) void sync(l);
                   // Measure once the new text is laid out.
                   requestAnimationFrame(() => follow(l, caret));
                 }}
@@ -629,7 +631,7 @@ export default function App() {
               日英を同期
             </h3>
             <p>
-              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で訳が変わった箇所は緑の文字と下線で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
+              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。文章を貼り付けたときは、すぐに翻訳します。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で訳が変わった箇所は緑の文字と下線で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
             </p>
             <h3>
               <Sparkles size={17} />

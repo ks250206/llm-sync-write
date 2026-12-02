@@ -59,7 +59,8 @@ type Props = {
   // The caret moved, to `start`, or to a selection up to `end`. `menu` asks for the
   // rewrite menu: a click or Alt+Enter, not a move with the arrow keys.
   select: (start: number, end: number, menu: boolean) => void;
-  change: (value: string, caret: number) => void;
+  // `pasted` tells a paste from typing.
+  change: (value: string, caret: number, pasted: boolean) => void;
   blur: () => void;
   // The character under the pointer, or null when it is over no text.
   point: (offset: number | null) => void;
@@ -197,7 +198,13 @@ export function Pane(props: Props) {
           placeholder={ja ? "日本語で原稿を入力…" : "Write your manuscript in English…"}
           spellCheck={false}
           maxLength={32000}
-          onChange={(e) => change(e.target.value, e.target.selectionStart)}
+          onChange={(e) =>
+            change(
+              e.target.value,
+              e.target.selectionStart,
+              (e.nativeEvent as InputEvent).inputType === "insertFromPaste",
+            )
+          }
           onBlur={blur}
           onClick={(e) =>
             select(e.currentTarget.selectionStart, e.currentTarget.selectionEnd, true)
