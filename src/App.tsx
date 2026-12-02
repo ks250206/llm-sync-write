@@ -36,7 +36,7 @@ import {
 import { Dialog, Preferences } from "./Dialog";
 import { AssistMenu } from "./AssistMenu";
 import { Pane, type PaneHandle, type Spot } from "./Pane";
-import { changedRanges, paragraphSpans, planSync } from "./paragraphs";
+import { carryRanges, changedRanges, paragraphSpans, planSync, type Range } from "./paragraphs";
 
 import { defaultStyle, type Settings } from "./settings";
 import {
@@ -91,14 +91,18 @@ export default function App() {
   const [marking, setMarking] = useState(true);
   // What the last sync wrote into each pane. A pane with unsynced edits holds the author's
   // own typing, which is not marked.
-  const { base, ja, en, dirty } = draft;
+  const { mark, applied, ja, en, dirty } = draft;
   const changes = useMemo(() => {
-    const written = (l: Lang, now: string) =>
-      marking && base && !dirty.includes(l) ? changedRanges(base[l], now, l) : [];
-    return { ja: written("ja", ja), en: written("en", en) };
-  }, [marking, base, dirty, ja, en]);
+    const written = (l: Lang, now: string): Range[] => [
+      ...(mark?.lang === l && !dirty.includes(l) ? changedRanges(mark.text, now, l) : []),
+      ...(applied?.lang === l ? applied.ranges : []),
+    ];
+    return marking ? { ja: written("ja", ja), en: written("en", en) } : { ja: [], en: [] };
+  }, [marking, mark, applied, dirty, ja, en]);
   const translation = useRef<AbortController | null>(null);
   const idle = useRef(0);
+  // True until the first edit of a visit to a pane: that edit resets what is highlighted.
+  const fresh = useRef(true);
   const composing = useRef(false);
   const panes = useRef<Record<Lang, PaneHandle | null>>({ ja: null, en: null });
   // Until when each pane's scrolling is our own doing, not the author's.
@@ -205,6 +209,7 @@ export default function App() {
     if (!target) return;
     stopPending();
     clearTimeout(idle.current);
+    fresh.current = true;
     const [left, joined] = [from.slice(0, -1), [...to, current.current]];
     history.current =
       direction < 0 ? { past: left, future: joined } : { past: joined, future: left };
@@ -244,7 +249,8 @@ export default function App() {
     setDialog(null);
     setToast(undo ? "読み込みを取り消しました" : "プロジェクトを読み込みました");
   }
-  function edit(lang: Lang, value: string, label?: string) {
+  // `written` marks what a candidate changed in `value`; typing passes none.
+  function edit(lang: Lang, value: string, label?: string, written: Range[] = []) {
     if (label || !current.current.dirty.length) remember(label ?? "編集前");
     // A round of edits starts from text that is in sync: that is the step to come back to.
     if (!current.current.dirty.length) checkpoint();
@@ -253,12 +259,23 @@ export default function App() {
     setSyncError("");
     setSel(null);
     const d = current.current;
+    const other = opposite(lang);
+    // Syncs come many times while one passage is written. The highlight covers them all:
+    // it is counted from the first edit of this visit to the pane, or of this direction.
+    const restart = fresh.current || d.mark?.lang !== other;
+    fresh.current = false;
+    // Marks of candidates applied earlier in this visit stay where their text now is.
+    const kept =
+      restart || d.applied?.lang !== lang ? [] : carryRanges(d.applied.ranges, d[lang], value);
+    const ranges = [...kept, ...written];
     update({
       ...d,
       [lang]: value,
       dirty: [...new Set([...d.dirty, lang])],
       // The first edit after a sync records the matching pair, to find what changes from here.
       base: d.dirty.length ? d.base : { ja: d.ja, en: d.en },
+      mark: restart ? { lang: other, text: d[other] } : d.mark,
+      applied: ranges.length ? { lang, ranges } : undefined,
     });
   }
   // Translate the sentences and paragraphs that changed since the panes last matched, or the
@@ -315,14 +332,18 @@ export default function App() {
         throw new Error(
           "翻訳結果が 1 ペインの上限 32,000 文字を超えました。原稿を分割してください。",
         );
-      // `base` keeps the translation as it was, so its pane shows what this sync wrote. The
-      // source side is brought up to date: the author's own edits are not marked.
+      // The highlight belongs to the pane this sync wrote. After a conflict that may be the
+      // other one than before: its marks then start from the text just replaced.
       const now = current.current;
+      const other = opposite(lang);
       update({
         ...now,
-        [opposite(lang)]: text,
+        [other]: text,
         dirty: [],
-        base: now.base && { ...now.base, [lang]: now[lang] },
+        base: undefined,
+        mark: now.mark?.lang === other ? now.mark : { lang: other, text: now[other] },
+        // Positions in the rewritten pane no longer hold.
+        applied: now.applied?.lang === other ? undefined : now.applied,
       });
       setSel((previous) => (previous?.lang === opposite(lang) ? null : previous));
     } catch (err) {
@@ -440,7 +461,12 @@ export default function App() {
       setToast("候補を適用すると 32,000 文字を超えます。");
       return;
     }
-    edit(sel.lang, replaced, "候補の適用前");
+    // The candidate is the assistant's writing: mark what it changed in this pane too.
+    const written = changedRanges(selected, option.text, sel.lang).map(([from, to]): Range => [
+      start + from,
+      start + to,
+    ]);
+    edit(sel.lang, replaced, "候補の適用前", written);
     void sync(sel.lang);
     setToast("候補を原稿に反映しました");
   }
@@ -620,7 +646,9 @@ export default function App() {
                   if (sel?.lang === l) closeMenu();
                   if (performance.now() > scripted.current[l]) follow(l);
                 }}
-                blur={() => {
+                blur={(next) => {
+                  // Moving into the rewrite menu is still the same visit.
+                  fresh.current = !next?.closest(".assist-menu");
                   clearTimeout(idle.current);
                   void sync(l);
                 }}
@@ -672,6 +700,8 @@ export default function App() {
                 ...d,
                 dirty: ["ja"],
                 base: d.dirty.length ? d.base : { ja: d.ja, en: d.en },
+                // Show what the regeneration changes.
+                mark: { lang: "en", text: d.en },
               });
               // Every paragraph is regenerated in the new style.
               void sync("ja", false, s, true);
@@ -712,7 +742,7 @@ export default function App() {
             </h3>
             <p>
               どちらかのペインを編集すると反対側に翻訳されます。入力がしばらく止まったとき、入力欄の外をクリックしたとき、文章を貼り付けたときに翻訳を始めます。止まってから待つ秒数は「AI
-              設定」で変えられます。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で訳が変わった箇所は緑の文字と下線で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
+              設定」で変えられます。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で変わった訳と、適用した書き換えの候補は、緑の文字と下線で示します。「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
             </p>
             <h3>
               <Sparkles size={17} />

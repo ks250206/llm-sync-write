@@ -6,10 +6,17 @@ export type Option = { label: string; text: string };
 import { sentenceSpans } from "./paragraphs.ts";
 import type { ModelChoice, Settings } from "./settings";
 export type Pair = { ja: string; en: string };
-// `base` is the pair as it was before the latest round of edits: the reference for
-// translating only what changed. After a sync it keeps the earlier translation, to
-// highlight what the sync wrote.
-export type Draft = Pair & { title: string; dirty: Lang[]; base?: Pair };
+// `base` is the pair as it was before the unsynced edits: the reference for translating
+// only what changed. `mark` is the translated pane as it was when the author began the
+// current visit to the other pane: what syncs have written since is highlighted against it.
+export type Draft = Pair & {
+  title: string;
+  dirty: Lang[];
+  base?: Pair;
+  mark?: { lang: Lang; text: string };
+  // Where applied candidates changed the pane being edited, as [start, end] positions.
+  applied?: { lang: Lang; ranges: [number, number][] };
+};
 export const opposite = (lang: Lang): Lang => (lang === "ja" ? "en" : "ja");
 const pairs = [
   [

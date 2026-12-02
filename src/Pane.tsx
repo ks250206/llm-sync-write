@@ -61,7 +61,8 @@ type Props = {
   select: (start: number, end: number, menu: boolean) => void;
   // `pasted` tells a paste from typing.
   change: (value: string, caret: number, pasted: boolean) => void;
-  blur: () => void;
+  // The pane lost the focus, to `next` when that is an element of the page.
+  blur: (next: Element | null) => void;
   // An input method started or finished composing text (kana to kanji).
   compose: (active: boolean) => void;
   // The character under the pointer, or null when it is over no text.
@@ -207,7 +208,7 @@ export function Pane(props: Props) {
               (e.nativeEvent as InputEvent).inputType === "insertFromPaste",
             )
           }
-          onBlur={blur}
+          onBlur={(e) => blur(e.relatedTarget)}
           onCompositionStart={() => compose(true)}
           onCompositionEnd={() => compose(false)}
           onClick={(e) =>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { initialDraft, locate } from "../src/data.ts";
-import { changedRanges, paragraphs, planSync } from "../src/paragraphs.ts";
+import { carryRanges, changedRanges, paragraphs, planSync } from "../src/paragraphs.ts";
 import { defaults } from "../src/settings.ts";
 import {
   maxSnapshots,
@@ -18,7 +18,13 @@ test("gzip round trip preserves bilingual drafts, all checkpoints, and writing p
     snapshot({ ...initialDraft, en: "測定 " + i }, "測定結果 " + i),
   );
   const value = project(
-    { ...initialDraft, dirty: ["en"], base: { ja: initialDraft.ja, en: "Before the edit." } },
+    {
+      ...initialDraft,
+      dirty: ["en"],
+      base: { ja: initialDraft.ja, en: "Before the edit." },
+      mark: { lang: "ja", text: "編集前の訳。" },
+      applied: { lang: "en", ranges: [[0, 4]] },
+    },
     { ...defaults, dialect: "UK", complexity: 4, instructions: "Use SI units." },
     checkpoints,
   );
@@ -34,6 +40,8 @@ test("rejects broken gzip, unsupported versions, malformed snapshots and style v
     { version: 99 },
     { draft: { ja: "unpaired" } },
     { draft: { ...initialDraft, base: { ja: "unpaired" } } },
+    { draft: { ...initialDraft, mark: { lang: "fr", text: "" } } },
+    { draft: { ...initialDraft, applied: { lang: "ja", ranges: [[5, 2]] } } },
     { snapshots: [{}] },
     { settings: { ...defaults, complexity: 9 } },
   ]) {
@@ -156,6 +164,21 @@ test("highlights mark the words and paragraphs that differ from the previous ver
     ),
     ["深層", "中心的"],
   );
+  // A changed sentence is compared with its own earlier version: the sentence added after
+  // it is new, and does not make the first one look rewritten.
+  assert.deepEqual(marked("結果を示す。", "結果を以下に示す。新たな知見も得られた。", "ja"), [
+    "以下に",
+    "新たな知見も得られた。",
+  ]);
+  // Particles that survive between changed words join the marks around them.
+  assert.deepEqual(
+    marked(
+      "この電池は化学賞の対象となり、長い研究開発の歴史を持つ。",
+      "この電池は化学賞の焦点となり、研究開発の長い歴史がある。",
+      "ja",
+    ),
+    ["焦点", "長い歴史がある"],
+  );
   // A paragraph rewritten for the most part is marked whole; unchanged or first text is not.
   assert.deepEqual(
     marked("The results show higher accuracy.", "Our model generalizes well.", "en"),
@@ -164,10 +187,36 @@ test("highlights mark the words and paragraphs that differ from the previous ver
   assert.deepEqual(marked(en, en, "en"), []);
   assert.deepEqual(marked("", "First text.", "en"), []);
 
-  // History keeps the comparison pair only for a draft that still has unsynced edits.
+  // Marks of applied candidates follow later typing, which itself is not marked.
+  const text = "AAA bbb CCC ddd";
+  const at = (ranges, value) => ranges.map(([a, b]) => value.slice(a, b));
+  const marks = [
+    [0, 3],
+    [8, 11],
+  ];
+  assert.deepEqual(at(carryRanges(marks, text, "AAA bbb xx CCC ddd"), "AAA bbb xx CCC ddd"), [
+    "AAA",
+    "CCC",
+  ]);
+  assert.deepEqual(at(carryRanges(marks, text, "AAA CCC ddd"), "AAA CCC ddd"), ["AAA", "CCC"]);
+  assert.deepEqual(at(carryRanges(marks, text, "AAA bbb CzC ddd"), "AAA bbb CzC ddd"), [
+    "AAA",
+    "C",
+    "C",
+  ]);
+  assert.deepEqual(carryRanges(marks, text, "new"), []);
+
+  // History keeps the comparison pair only for unsynced edits, and never the highlight.
   const base = { ja: "前", en: "Before" };
-  assert.equal(snapshot({ ...initialDraft, base }, "同期済み").draft.base, undefined);
-  assert.deepEqual(snapshot({ ...initialDraft, dirty: ["ja"], base }, "編集中").draft.base, base);
+  const mark = { lang: "en", text: "Before" };
+  const applied = { lang: "ja", ranges: [[0, 2]] };
+  const kept = { ...initialDraft, base, mark, applied };
+  assert.deepEqual(snapshot(kept, "同期済み").draft, initialDraft);
+  assert.deepEqual(snapshot({ ...kept, dirty: ["ja"] }, "編集中").draft, {
+    ...initialDraft,
+    dirty: ["ja"],
+    base,
+  });
 });
 test("a sentence is not cut at an abbreviation, and a dragged range is used as it is", () => {
   const en =
