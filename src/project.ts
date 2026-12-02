@@ -1,0 +1,155 @@
+import { initialDraft, type Draft, type Pair } from "./data.ts";
+import { defaults, readSettings, type Settings } from "./settings.ts";
+
+export const maxSnapshots = 20;
+const maxBytes = 10 * 1024 * 1024;
+export const projectKey = "syncwrite.project.v1";
+export type Snapshot = { id: string; date: string; label: string; draft: Draft };
+export type Project = {
+  format: "syncwrite";
+  version: 1;
+  draft: Draft;
+  settings: Settings;
+  snapshots: Snapshot[];
+};
+export function project(draft: Draft, settings: Settings, snapshots: Snapshot[]): Project {
+  return { format: "syncwrite", version: 1, draft, settings, snapshots };
+}
+function validPair(value: unknown): value is Pair {
+  if (!value || typeof value !== "object") return false;
+  const p = value as Partial<Pair>;
+  return (
+    typeof p.ja === "string" &&
+    p.ja.length <= 32000 &&
+    typeof p.en === "string" &&
+    p.en.length <= 32000
+  );
+}
+function validDraft(value: unknown): value is Draft {
+  if (!validPair(value)) return false;
+  const d = value as Partial<Draft>;
+  return (
+    typeof d.title === "string" &&
+    d.title.length <= 80 &&
+    (d.base === undefined || validPair(d.base)) &&
+    Array.isArray(d.dirty) &&
+    d.dirty.length <= 2 &&
+    new Set(d.dirty).size === d.dirty.length &&
+    d.dirty.every((l) => l === "ja" || l === "en")
+  );
+}
+function validSnapshot(value: unknown): value is Snapshot {
+  if (!value || typeof value !== "object") return false;
+  const s = value as Partial<Snapshot>;
+  return (
+    typeof s.id === "string" &&
+    s.id.length > 0 &&
+    s.id.length <= 64 &&
+    typeof s.date === "string" &&
+    Number.isFinite(Date.parse(s.date)) &&
+    typeof s.label === "string" &&
+    s.label.length <= 80 &&
+    validDraft(s.draft)
+  );
+}
+export function parseProject(value: unknown): Project {
+  if (!value || typeof value !== "object")
+    throw new Error("SyncWrite のプロジェクトを選んでください。");
+  const p = value as Partial<Project>;
+  if (p.format !== "syncwrite" || p.version !== 1)
+    throw new Error("対応していないプロジェクト形式またはバージョンです。");
+  const settings = readSettings(p.settings);
+  if (
+    !validDraft(p.draft) ||
+    !settings ||
+    !Array.isArray(p.snapshots) ||
+    p.snapshots.length > maxSnapshots ||
+    !p.snapshots.every(validSnapshot) ||
+    new Set(p.snapshots.map((s) => s.id)).size !== p.snapshots.length
+  )
+    throw new Error("原稿、設定、または履歴のデータが正しくありません。");
+  return project(p.draft, settings, p.snapshots);
+}
+// Keep every valid part of a stored project, so one bad field cannot discard the manuscript.
+export function recoverProject(value: unknown): Project {
+  const p = (value && typeof value === "object" ? value : {}) as Partial<Project>;
+  const snapshots: Snapshot[] = [];
+  for (const s of Array.isArray(p.snapshots) ? p.snapshots : [])
+    if (validSnapshot(s) && !snapshots.some((kept) => kept.id === s.id)) snapshots.push(s);
+  return project(
+    validDraft(p.draft) ? p.draft : initialDraft,
+    readSettings(p.settings) ?? defaults,
+    snapshots.slice(0, maxSnapshots),
+  );
+}
+export function loadProject(): Project {
+  try {
+    const stored = localStorage.getItem(projectKey);
+    if (stored) {
+      const value: unknown = JSON.parse(stored);
+      try {
+        return parseProject(value);
+      } catch {
+        return recoverProject(value);
+      }
+    }
+    const oldDraft = JSON.parse(localStorage.getItem("syncwrite.draft.v1") ?? "null");
+    const settings = readSettings(JSON.parse(localStorage.getItem("syncwrite.settings") ?? "{}"));
+    return project(validDraft(oldDraft) ? oldDraft : initialDraft, settings ?? defaults, []);
+  } catch {
+    return project(initialDraft, defaults, []);
+  }
+}
+export function snapshot(draft: Draft, label: string): Snapshot {
+  // A synced draft keeps `base` only to highlight what the sync wrote; history can do without.
+  const { base: _, ...synced } = draft;
+  return {
+    id: crypto.randomUUID(),
+    date: new Date().toISOString(),
+    label,
+    draft: draft.dirty.length ? draft : synced,
+  };
+}
+export async function packProject(value: Project) {
+  const stream = new Blob([JSON.stringify(value)])
+    .stream()
+    .pipeThrough(new CompressionStream("gzip"));
+  return new Response(stream, { headers: { "Content-Type": "application/gzip" } }).blob();
+}
+export async function unpackProject(file: Blob): Promise<Project> {
+  if (file.size > maxBytes) throw new Error("ファイルが大きすぎます。");
+  let json: string;
+  try {
+    const reader = file.stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let bytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel();
+        throw new Error();
+      }
+      chunks.push(new Uint8Array(value));
+    }
+    json = await new Blob(chunks).text();
+  } catch {
+    throw new Error("圧縮ファイルを読み込めません。SyncWrite の .json.gz を選んでください。");
+  }
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(json);
+  } catch {
+    throw new Error("JSON データが壊れています。");
+  }
+  return parseProject(decoded);
+}
+export function download(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename.replace(/[/\\:*?"<>|]/g, "_");
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
