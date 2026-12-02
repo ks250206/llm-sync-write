@@ -152,6 +152,10 @@ p {
   border: 1px solid #cfd6e3;
   color: #36445c;
 }
+.outline-button[aria-pressed="true"] {
+  background: #fdf6dc;
+  border-color: #e3c768;
+}
 .outline-button:hover {
   background: #f0f3f9;
   border-color: #a9b6cd;
@@ -363,6 +367,16 @@ p {
   color: transparent;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+}
+.mirror .changed {
+  background: #fdf0bf;
+  border-radius: 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.mirror mark.changed {
+  background: #dce5fa;
+  box-shadow: inset 0 -3px #ecc94b;
 }
 .paper-text::selection {
   background: #bdcef1b8;

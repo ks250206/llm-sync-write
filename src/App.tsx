@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   FolderOpen,
+  Highlighter,
   History,
   ArrowLeftRight,
   ArrowRight,
@@ -39,7 +40,7 @@ import {
 } from "./data";
 import { Dialog, Preferences } from "./Dialog";
 import { Pane } from "./Pane";
-import { planSync } from "./paragraphs";
+import { changedRanges, planSync } from "./paragraphs";
 
 import { defaultStyle, type Settings } from "./settings";
 import {
@@ -79,6 +80,16 @@ export default function App() {
   const [saveError, setSaveError] = useState(false);
   const [toast, setToast] = useState("");
   const [renaming, setRenaming] = useState(false);
+  const [marking, setMarking] = useState(true);
+  // What each pane changed since the pair recorded before the latest edits.
+  const { base, ja, en } = draft;
+  const changes = useMemo(
+    () => ({
+      ja: marking && base ? changedRanges(base.ja, ja, "ja") : [],
+      en: marking && base ? changedRanges(base.en, en, "en") : [],
+    }),
+    [marking, base, ja, en],
+  );
   const translation = useRef<AbortController | null>(null);
   const start = sel?.[mode === "word" ? "wordStart" : "start"] ?? 0;
   const end = sel?.[mode === "word" ? "wordEnd" : "end"] ?? 0;
@@ -116,7 +127,9 @@ export default function App() {
     setAssistState("loading");
     const timer = setTimeout(async () => {
       try {
-        const result = await requestAI(mode, lang, context, selected, settings, controller.signal);
+        const result = await requestAI(mode, lang, context, selected, settings, controller.signal, {
+          offset: start,
+        });
         if (!controller.signal.aborted) {
           setOptions(result.options);
           setAssistState("");
@@ -176,18 +189,24 @@ export default function App() {
       ...d,
       [lang]: value,
       dirty: [...new Set([...d.dirty, lang])],
-      // The first edit after a sync records the matching pair, to find what changed later.
+      // The first edit after a sync records the matching pair, to find what changes from here.
       base: d.dirty.length ? d.base : { ja: d.ja, en: d.en },
     });
   }
   // Translate the paragraphs that changed since the panes last matched, or the whole text
   // when the pair cannot be aligned by paragraph.
-  async function translate(d: Draft, lang: Lang, preferences: Settings, signal: AbortSignal) {
+  async function translate(
+    d: Draft,
+    lang: Lang,
+    preferences: Settings,
+    signal: AbortSignal,
+    whole: boolean,
+  ) {
     const source = d[lang];
     const sample = defaultStyle(preferences) ? sampleTranslation(lang, source) : undefined;
     if (sample !== undefined || !source.trim()) return sample ?? "";
     const reference = d.base?.[opposite(lang)];
-    const plan = d.base && planSync(d.base[lang], d.base[opposite(lang)], source);
+    const plan = !whole && d.base && planSync(d.base[lang], d.base[opposite(lang)], source);
     if (plan && !plan.changed.length) return plan.merge([]);
     if (plan && reference !== undefined) {
       try {
@@ -201,7 +220,12 @@ export default function App() {
     }
     return (await requestAI("translate", lang, source, "", preferences, signal)).text;
   }
-  async function sync(lang: Lang, resolveConflict = false, preferences: Settings = settings) {
+  async function sync(
+    lang: Lang,
+    resolveConflict = false,
+    preferences: Settings = settings,
+    whole = false,
+  ) {
     const d = current.current;
     if (resolveConflict && d.dirty.length > 1) remember("同期元の選択前");
     if (!d.dirty.includes(lang) || (d.dirty.length > 1 && !resolveConflict)) return;
@@ -211,13 +235,14 @@ export default function App() {
     setSyncError("");
     setSyncing(true);
     try {
-      const text = await translate(d, lang, preferences, controller.signal);
+      const text = await translate(d, lang, preferences, controller.signal, whole);
       if (controller.signal.aborted) return;
       if (text.length > 32000)
         throw new Error(
           "翻訳結果が 1 ペインの上限 32,000 文字を超えました。原稿を分割してください。",
         );
-      update({ ...current.current, [opposite(lang)]: text, dirty: [], base: undefined });
+      // `base` stays, so both panes keep showing what this round changed.
+      update({ ...current.current, [opposite(lang)]: text, dirty: [] });
       setSel((previous) => (previous?.lang === opposite(lang) ? null : previous));
     } catch (err) {
       if (!controller.signal.aborted)
@@ -237,7 +262,7 @@ export default function App() {
     moreRequest.current = controller;
     setMoreState("loading");
     try {
-      const shown = { exclude: options.map((o) => o.text) };
+      const shown = { exclude: options.map((o) => o.text), offset: start };
       const result = await requestAI(
         mode,
         lang,
@@ -356,6 +381,16 @@ export default function App() {
               </button>
               <button
                 className="outline-button"
+                aria-pressed={marking}
+                aria-label="変更箇所をハイライト"
+                title="前回の同期から変わった箇所をハイライト"
+                onClick={() => setMarking((on) => !on)}
+              >
+                <Highlighter size={15} />
+                <span>変更箇所</span>
+              </button>
+              <button
+                className="outline-button"
                 aria-label="スナップショット"
                 title="スナップショット"
                 onClick={() => setDialog("history")}
@@ -401,6 +436,7 @@ export default function App() {
                 change={(s) => edit(l, s)}
                 blur={() => void sync(l)}
                 selected={sel?.lang === l ? sel : null}
+                changes={changes[l]}
                 mode={mode}
                 notify={setToast}
               />
@@ -519,9 +555,13 @@ export default function App() {
             const d = current.current;
             if (regenerate && d.ja.trim() && !d.dirty.includes("en")) {
               remember("英文の再生成前");
-              // No base: regenerate every paragraph in the new style.
-              update({ ...d, dirty: ["ja"], base: undefined });
-              void sync("ja", false, s);
+              update({
+                ...d,
+                dirty: ["ja"],
+                base: d.dirty.length ? d.base : { ja: d.ja, en: d.en },
+              });
+              // Every paragraph is regenerated in the new style.
+              void sync("ja", false, s, true);
             } else if ((syncing || syncError) && d.dirty.length === 1) {
               // Opening this dialog blurs the pane and starts a sync; redo it with the new settings.
               void sync(d.dirty[0], false, s);
@@ -558,7 +598,7 @@ export default function App() {
               日英を同期
             </h3>
             <p>
-              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。段落は空行で区切ります。変更した段落だけを翻訳し、ほかの段落の訳は保ちます。両側を続けて編集した場合は、同期元を選べます。
+              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。段落は空行で区切ります。変更した段落だけを翻訳し、ほかの段落の訳は保ちます。前回の同期から変わった箇所は黄色で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
             </p>
             <h3>
               <Sparkles size={17} />

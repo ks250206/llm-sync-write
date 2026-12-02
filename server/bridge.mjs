@@ -44,7 +44,18 @@ function parseAnswer(value) {
 }
 
 export function validate(body) {
-  const { operation, lang, text, selection, settings, paragraphs, reference, exclude } = body ?? {};
+  const { operation, lang, text, selection, settings, paragraphs, reference, exclude, offset } =
+    body ?? {};
+  // Optional for suggestions: where the selection starts, to tell repeated words apart.
+  if (
+    offset !== undefined &&
+    (!Number.isInteger(offset) ||
+      typeof text !== "string" ||
+      typeof selection !== "string" ||
+      !selection ||
+      text.slice(offset, offset + selection.length) !== selection)
+  )
+    throw new RequestError(400, "選択範囲の位置を確認してください。");
   // Optional for suggestions: candidates already shown, so a further request adds new ones.
   if (
     exclude !== undefined &&
@@ -138,6 +149,7 @@ export function promptFor({
   paragraphs,
   reference,
   exclude,
+  offset,
 }) {
   const language = lang === "ja" ? "Japanese" : "English";
   const other = lang === "ja" ? "English" : "Japanese";
@@ -148,6 +160,9 @@ export function promptFor({
         " alternatives for the selected " +
         (operation === "word" ? "word or phrase" : "sentence") +
         " in context. Each replacement must fit in place verbatim." +
+        (offset === undefined
+          ? ""
+          : " selected_in_context shows the selection between ⟦ and ⟧ with the text around it: suggest for that occurrence, not for the same words elsewhere.") +
         (exclude?.length
           ? " The author has already seen the alternatives in already_offered: offer three that differ from each of them in wording or structure."
           : "") +
@@ -172,7 +187,19 @@ export function promptFor({
     JSON.stringify(
       paragraphs
         ? { manuscript: text, existing_translation: reference, paragraphs }
-        : { manuscript: text, selected: selection, already_offered: exclude },
+        : {
+            manuscript: text,
+            selected: selection,
+            selected_in_context:
+              offset === undefined
+                ? undefined
+                : text.slice(Math.max(0, offset - 300), offset) +
+                  "⟦" +
+                  selection +
+                  "⟧" +
+                  text.slice(offset + selection.length, offset + selection.length + 300),
+            already_offered: exclude,
+          },
     ),
   ].join("\n");
 }

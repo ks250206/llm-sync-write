@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { initialDraft } from "../src/data.ts";
-import { paragraphs, planSync } from "../src/paragraphs.ts";
+import { changedRanges, paragraphs, planSync } from "../src/paragraphs.ts";
 import { defaults } from "../src/settings.ts";
 import {
   maxSnapshots,
@@ -73,4 +73,37 @@ test("paragraph sync translates only what changed and keeps the other translatio
   assert.equal(planSync(ja, "One\n\nTwo", "一\n\n二改"), null);
   assert.equal(planSync(ja, en, "全部\n\n書き直し"), null);
   assert.equal(planSync("", "", "新しい原稿"), null);
+});
+test("highlights mark the words and paragraphs that differ from the previous version", () => {
+  const marked = (before, now, lang) =>
+    changedRanges(before, now, lang).map(([a, b]) => now.slice(a, b));
+  const en = "We propose a new method for predicting properties.\n\nThe second paragraph stays.";
+  assert.deepEqual(
+    marked(
+      en,
+      "We propose a novel approach for predicting properties.\n\nThe second paragraph stays.\n\nAn added paragraph.",
+      "en",
+    ),
+    ["novel approach", "An added paragraph."],
+  );
+  assert.deepEqual(
+    marked(
+      "近年、機械学習は材料科学において重要な役割を果たしている。",
+      "近年、深層学習は材料科学において中心的な役割を果たしている。",
+      "ja",
+    ),
+    ["深層", "中心的"],
+  );
+  // A paragraph rewritten for the most part is marked whole; unchanged or first text is not.
+  assert.deepEqual(
+    marked("The results show higher accuracy.", "Our model generalizes well.", "en"),
+    ["Our model generalizes well."],
+  );
+  assert.deepEqual(marked(en, en, "en"), []);
+  assert.deepEqual(marked("", "First text.", "en"), []);
+
+  // History keeps the comparison pair only for a draft that still has unsynced edits.
+  const base = { ja: "前", en: "Before" };
+  assert.equal(snapshot({ ...initialDraft, base }, "同期済み").draft.base, undefined);
+  assert.deepEqual(snapshot({ ...initialDraft, dirty: ["ja"], base }, "編集中").draft.base, base);
 });

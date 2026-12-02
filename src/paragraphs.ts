@@ -1,15 +1,24 @@
 // Paragraph-level sync: translate only the paragraphs that changed since the panes last matched.
 // A paragraph is a block of text separated from the next by one or more blank lines.
-const gap = /\n\s*\n/;
-export const paragraphs = (text: string) =>
-  text.trim()
-    ? text
-        .trim()
-        .split(gap)
-        .map((p) => p.trim())
-    : [];
+type Block = { text: string; start: number };
+function blocks(text: string): Block[] {
+  const out: Block[] = [];
+  let from = 0;
+  const push = (to: number) => {
+    const raw = text.slice(from, to);
+    const body = raw.trim();
+    if (body) out.push({ text: body, start: from + raw.indexOf(body) });
+  };
+  for (const gap of text.matchAll(/\n\s*\n/g)) {
+    push(gap.index);
+    from = gap.index + gap[0].length;
+  }
+  push(text.length);
+  return out;
+}
+export const paragraphs = (text: string) => blocks(text).map((b) => b.text);
 
-// For each current paragraph, the index of the identical earlier paragraph, or -1.
+// For each current item, the index of the identical earlier item, or -1.
 function align(before: string[], now: string[]) {
   const match = now.map(() => -1);
   let head = 0;
@@ -24,10 +33,10 @@ function align(before: string[], now: string[]) {
     tail++;
     match[now.length - tail] = before.length - tail;
   }
-  // Longest common subsequence over the paragraphs between the shared head and tail.
+  // Longest common subsequence over the items between the shared head and tail.
   const a = before.length - head - tail;
   const b = now.length - head - tail;
-  if (!a || !b || a * b > 250000) return match;
+  if (!a || !b || a * b > 1000000) return match;
   const width = b + 1;
   const lcs = new Uint16Array((a + 1) * width);
   for (let i = a - 1; i >= 0; i--)
@@ -63,4 +72,52 @@ export function planSync(baseSource: string, baseTarget: string, source: string)
       return now.map((_, j) => (match[j] < 0 ? translated[next++] : kept[match[j]])).join("\n\n");
     },
   };
+}
+
+export type Range = [start: number, end: number];
+
+// The parts of `now` that differ from `before`, as character ranges, for highlighting.
+// Paragraphs are compared first, then the words inside each rewritten paragraph.
+export function changedRanges(before: string, now: string, lang: string): Range[] {
+  if (!before.trim() || before === now) return [];
+  const old = blocks(before);
+  const cur = blocks(now);
+  const match = align(
+    old.map((b) => b.text),
+    cur.map((b) => b.text),
+  );
+  const words = new Intl.Segmenter(lang, { granularity: "word" });
+  const ranges: Range[] = [];
+  // Join marks on one line separated only by spaces or a stray character, so a phrase reads
+  // as one mark.
+  const add = (start: number, end: number) => {
+    const last = ranges.at(-1);
+    const between = last ? now.slice(last[1], start) : "\n";
+    if (last && !between.includes("\n") && between.trim().length <= 1) last[1] = end;
+    else ranges.push([start, end]);
+  };
+  let next = 0; // the earliest old paragraph not yet matched or paired
+  for (let j = 0; j < cur.length; j++) {
+    if (match[j] >= 0) {
+      next = match[j] + 1;
+      continue;
+    }
+    const { text, start } = cur[j];
+    const anchor = match.find((m, k) => k > j && m >= 0) ?? old.length;
+    if (next >= anchor) {
+      add(start, start + text.length); // a new paragraph
+      continue;
+    }
+    // A rewritten paragraph: mark the words its earlier version did not have.
+    const tokens = [...words.segment(text)];
+    const kept = align(
+      [...words.segment(old[next++].text)].map((t) => t.segment),
+      tokens.map((t) => t.segment),
+    );
+    const marks = tokens.filter((t, k) => kept[k] < 0 && t.segment.trim());
+    const size = marks.reduce((sum, t) => sum + t.segment.length, 0);
+    if (size > text.length * 0.6) add(start, start + text.length);
+    else for (const t of marks) add(start + t.index, start + t.index + t.segment.length);
+  }
+  return ranges;
 }

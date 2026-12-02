@@ -33,6 +33,7 @@ test("validates models, per-provider effort and selected text before invoking a 
     { operation: "word", selection: "研究", paragraphs: ["研究原稿"], reference: "" },
     { exclude: ["manuscript"] },
     { operation: "word", selection: "研究", exclude: [""] },
+    { operation: "word", selection: "研究", offset: 1 },
     { operation: "word", selection: "研究", exclude: Array(31).fill("原稿") },
   ])
     assert.throws(() => validate({ ...body, ...invalid }));
@@ -132,6 +133,22 @@ test("each model lists only the effort levels and speed that it accepts", () => 
     assert.ok(m.efforts.every((e) => efforts.claude.includes(e)));
     assert.ok(m.efforts.includes(m.defaultEffort));
   }
+  // A repeated word is identified by its position, with the text around it.
+  const twice = {
+    ...body,
+    text: "手法を比べ、別の手法を選ぶ。",
+    operation: "word",
+    selection: "手法",
+  };
+  validate({ ...twice, offset: 8 });
+  assert.equal(
+    JSON.parse(
+      promptFor({ ...twice, offset: 8 })
+        .split("\n")
+        .pop(),
+    ).selected_in_context,
+    "手法を比べ、別の⟦手法⟧を選ぶ。",
+  );
   // A further request names the candidates already shown.
   const again = promptFor({ ...body, operation: "word", selection: "研究", exclude: ["原稿"] });
   assert.match(again, /already_offered/);

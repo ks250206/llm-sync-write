@@ -3,7 +3,8 @@ export type Mode = "sentence" | "word";
 export type Option = { label: string; text: string };
 import type { ModelChoice, Settings } from "./settings";
 export type Pair = { ja: string; en: string };
-// `base` is the pair as it was when both panes last matched; kept while an edit is unsynced.
+// `base` is the pair as it was before the latest round of edits: the reference for
+// translating only what changed, and for highlighting the changes afterwards.
 export type Draft = Pair & { title: string; dirty: Lang[]; base?: Pair };
 export const opposite = (lang: Lang): Lang => (lang === "ja" ? "en" : "ja");
 const pairs = [
@@ -182,8 +183,9 @@ export async function requestAI(
   settings: Settings,
   signal: AbortSignal,
   // `paragraphs` and `reference`: translate only these paragraphs of `text`, consistent with
-  // the existing translation. `exclude`: candidates already shown, to get different ones.
-  extra?: { paragraphs: string[]; reference: string } | { exclude: string[] },
+  // the existing translation. `offset`: where `selection` starts in `text`. `exclude`:
+  // candidates already shown, to get different ones.
+  extra?: { paragraphs?: string[]; reference?: string; offset?: number; exclude?: string[] },
 ) {
   const data = await call("/api/write", {
     method: "POST",

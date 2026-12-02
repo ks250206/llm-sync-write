@@ -1,6 +1,24 @@
 import { useRef, useState } from "react";
 import { Copy, Check, AlignLeft } from "lucide-react";
 import { type Lang, type Mode, type Selection } from "./data";
+import { type Range } from "./paragraphs";
+
+// Cut the text wherever the selection or a change mark starts or ends.
+function pieces(text: string, start: number, end: number, changes: Range[]) {
+  const cuts = [...new Set([0, text.length, start, end, ...changes.flat()])]
+    .filter((n) => n <= text.length)
+    .sort((a, b) => a - b);
+  let c = 0;
+  return cuts.slice(1).map((to, i) => {
+    const from = cuts[i];
+    while (c < changes.length && changes[c][1] <= from) c++;
+    return {
+      text: text.slice(from, to),
+      picked: from >= start && to <= end,
+      changed: c < changes.length && changes[c][0] <= from,
+    };
+  });
+}
 
 type Props = {
   lang: Lang;
@@ -9,10 +27,12 @@ type Props = {
   change: (value: string) => void;
   blur: () => void;
   selected: Selection | null;
+  changes: Range[];
   mode: Mode;
   notify: (message: string) => void;
 };
-export function Pane({ lang, text, select, change, blur, selected, mode, notify }: Props) {
+export function Pane(props: Props) {
+  const { lang, text, select, change, blur, selected, changes, mode, notify } = props;
   const ja = lang === "ja",
     title = ja ? "日本語" : "英語";
   const mirror = useRef<HTMLDivElement>(null);
@@ -47,9 +67,19 @@ export function Pane({ lang, text, select, change, blur, selected, mode, notify 
       </header>
       <div className={"writing-surface " + lang} lang={lang}>
         <div ref={mirror} className="paper-text mirror" aria-hidden="true">
-          {text.slice(0, start)}
-          <mark>{text.slice(start, end)}</mark>
-          {text.slice(end)}
+          {pieces(text, start, end, changes).map((p, i) =>
+            p.picked ? (
+              <mark key={i} className={p.changed ? "changed" : undefined}>
+                {p.text}
+              </mark>
+            ) : p.changed ? (
+              <span key={i} className="changed">
+                {p.text}
+              </span>
+            ) : (
+              p.text
+            ),
+          )}
           {"\n"}
         </div>
         <textarea
