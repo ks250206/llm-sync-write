@@ -36,7 +36,6 @@ import {
   type Option,
   type Selection,
 } from "./data";
-import { Wave } from "./Wave";
 import { Dialog, Preferences } from "./Dialog";
 import { Pane } from "./Pane";
 import { planSync } from "./paragraphs";
@@ -247,12 +246,12 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand">
+          <h1 className="brand">
             <span className="brand-mark">
               <BookOpen size={24} strokeWidth={2} />
             </span>
             <span>SyncWrite</span>
-          </div>
+          </h1>
           <span className="brand-divider" />
           <span className="app-description">論文執筆アシスタント</span>
           <nav className="top-actions">
@@ -273,19 +272,6 @@ export default function App() {
         </div>
       </header>
       <main className="workspace">
-        <section className="hero">
-          <div className="hero-content">
-            <div className="hero-pair">
-              <span className="live-dot" />
-              日本語 <ArrowLeftRight size={13} /> English
-            </div>
-            <h1>執筆ワークスペース</h1>
-            <p>日英の原稿を同期し、論文の表現を磨く。</p>
-          </div>
-          <div className="hero-graphic" aria-hidden="true">
-            <Wave />
-          </div>
-        </section>
         <section className="manuscript" aria-label="原稿エディター">
           <div className="document-bar">
             <div className="document-name">

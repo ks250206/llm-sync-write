@@ -159,80 +159,6 @@ p {
 .workspace {
   padding: 25px 0 19px;
 }
-.hero {
-  isolation: isolate;
-  position: relative;
-  display: flex;
-  align-items: center;
-  overflow: hidden;
-  background: #1c3177;
-  border-radius: 13px;
-  min-height: 164px;
-  color: white;
-}
-.hero:before {
-  position: absolute;
-  content: "";
-  inset: 0;
-  z-index: -2;
-  background: linear-gradient(108deg, #182b68 0%, #203878 54%, #293f80 100%);
-}
-.hero-content {
-  padding: 23px 34px;
-  z-index: 1;
-}
-.hero-pair {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 3px 10px;
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.035em;
-  line-height: 1.65;
-  background: #ffffff0d;
-  border: 1px solid #ffffff45;
-  border-radius: 20px;
-  color: #eff3ff;
-}
-.live-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #c3d9ff;
-}
-.hero h1 {
-  font-size: clamp(26px, 2.55vw, 39px);
-  font-weight: 700;
-  letter-spacing: 0.055em;
-  line-height: 1.45;
-  margin: 8px 0 5px;
-}
-.hero p {
-  font-size: 13px;
-  letter-spacing: 0.07em;
-  color: #e0e7fb;
-}
-.hero-graphic {
-  position: absolute;
-  inset: 0 0 0 44%;
-  z-index: -1;
-  background-image:
-    linear-gradient(#b3c8ff11 1px, transparent 1px),
-    linear-gradient(90deg, #b3c8ff11 1px, transparent 1px);
-  background-size: 30px 30px;
-  mask-image: linear-gradient(90deg, transparent, #000 17%);
-}
-.wave {
-  width: 100%;
-  height: 100%;
-  position: absolute;
-  inset: 0;
-  display: block;
-}
-.manuscript {
-  margin-top: 24px;
-}
 .document-bar,
 .document-name,
 .document-actions,
@@ -393,8 +319,8 @@ p {
 }
 .writing-surface {
   position: relative;
-  /* Grows with the window: the document bar, both panes and the assistant fill one screen. */
-  height: clamp(320px, calc(100dvh - 440px), 880px);
+  /* Grows with the window: the header, both panes and the assistant fill one screen. */
+  height: clamp(320px, calc(100dvh - 500px), 880px);
 }
 .paper-text {
   display: block;
@@ -772,17 +698,8 @@ dialog::backdrop {
   .workspace {
     padding-top: 32px;
   }
-  .hero {
-    min-height: 175px;
-  }
 }
 @media (max-width: 1050px) {
-  .hero {
-    min-height: 149px;
-  }
-  .hero-graphic {
-    left: 40%;
-  }
   .paper-text {
     padding: 16px 18px;
     font-size: 14px;
@@ -828,29 +745,6 @@ dialog::backdrop {
   .outline-button {
     padding: 7px 10px;
     font-size: 11px;
-  }
-  .hero {
-    min-height: 132px;
-  }
-  .hero-content {
-    padding: 17px 19px;
-  }
-  .hero h1 {
-    font-size: 25px;
-  }
-  .hero p {
-    font-size: 10px;
-  }
-  .hero-graphic {
-    left: 44%;
-    opacity: 0.65;
-    mask-image: linear-gradient(90deg, transparent, #000 40%);
-  }
-  .hero-pair {
-    font-size: 9px;
-  }
-  .manuscript {
-    margin-top: 17px;
   }
   .document-bar {
     gap: 6px;
