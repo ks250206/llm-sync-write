@@ -1,7 +1,25 @@
-import { useRef, useState } from "react";
+import { useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Copy, Check, AlignLeft } from "lucide-react";
 import { type Lang, type Mode, type Selection } from "./data";
 import { type Range } from "./paragraphs";
+
+export type PaneHandle = {
+  // Where a stretch of text sits in the pane's view, in pixels from its top edge.
+  measure: (start: number, end: number) => { top: number; bottom: number; height: number };
+  scrollBy: (pixels: number) => void;
+};
+// The text node and offset inside it for a position in the mirrored text.
+function locate(root: Node, offset: number): [Node, number] {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let last: Node = root;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const length = node.textContent?.length ?? 0;
+    if (offset <= length) return [node, offset];
+    offset -= length;
+    last = node;
+  }
+  return [last, last.textContent?.length ?? 0];
+}
 
 // Cut the text wherever the selection or a change mark starts or ends.
 function pieces(text: string, start: number, end: number, changes: Range[]) {
@@ -24,18 +42,38 @@ type Props = {
   lang: Lang;
   text: string;
   select: (start: number, end: number) => void;
-  change: (value: string) => void;
+  change: (value: string, caret: number) => void;
   blur: () => void;
   selected: Selection | null;
   changes: Range[];
+  scrolled: () => void;
+  ref: Ref<PaneHandle>;
   mode: Mode;
   notify: (message: string) => void;
 };
 export function Pane(props: Props) {
-  const { lang, text, select, change, blur, selected, changes, mode, notify } = props;
+  const { lang, text, select, change, blur, selected, changes, scrolled, mode, notify } = props;
   const ja = lang === "ja",
     title = ja ? "日本語" : "英語";
   const mirror = useRef<HTMLDivElement>(null);
+  const area = useRef<HTMLTextAreaElement>(null);
+  // The mirror lays the text out exactly as the textarea does, so it can be measured.
+  useImperativeHandle(props.ref, () => ({
+    measure(from, to) {
+      const box = mirror.current!;
+      box.scrollTop = area.current!.scrollTop;
+      const range = document.createRange();
+      range.setStart(...locate(box, from));
+      range.setEnd(...locate(box, to));
+      const rect = range.getBoundingClientRect();
+      const top = box.getBoundingClientRect().top;
+      return { top: rect.top - top, bottom: rect.bottom - top, height: box.clientHeight };
+    },
+    scrollBy(pixels) {
+      area.current!.scrollTop += pixels;
+      mirror.current!.scrollTop = area.current!.scrollTop;
+    },
+  }));
   const [copied, setCopied] = useState(false);
   const start = selected ? selected[mode === "word" ? "wordStart" : "start"] : 0;
   const end = selected ? selected[mode === "word" ? "wordEnd" : "end"] : 0;
@@ -83,13 +121,14 @@ export function Pane(props: Props) {
           {"\n"}
         </div>
         <textarea
+          ref={area}
           className="paper-text"
           value={text}
           aria-label={title + "の原稿"}
           placeholder={ja ? "日本語で原稿を入力…" : "Write your manuscript in English…"}
           spellCheck={false}
           maxLength={32000}
-          onChange={(e) => change(e.target.value)}
+          onChange={(e) => change(e.target.value, e.target.selectionStart)}
           onBlur={blur}
           onClick={(e) => select(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
           onKeyUp={(e) => {
@@ -98,6 +137,7 @@ export function Pane(props: Props) {
           }}
           onScroll={(e) => {
             if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop;
+            scrolled();
           }}
         />
       </div>

@@ -87,7 +87,7 @@ const wordAlternatives = [
   ["アプローチ", "technique"],
   ["手立て", "means"],
 ];
-export const initialRange = {
+export const initialRange: Selection = {
   lang: "ja" as Lang,
   start: initialDraft.ja.indexOf(pairs[1][0]),
   end: initialDraft.ja.indexOf(pairs[1][0]) + pairs[1][0].length,
@@ -131,23 +131,66 @@ export function sampleTranslation(lang: Lang, text: string) {
   }
   return parts.join("");
 }
-export type Selection = typeof initialRange;
+// A range the author dragged serves both modes as it is, and `prefers` names the mode that
+// fits its length. A click selects the sentence and the word around it.
+export type Selection = {
+  lang: Lang;
+  start: number;
+  end: number;
+  wordStart: number;
+  wordEnd: number;
+  prefers?: Mode;
+};
+// The segmenter ends a sentence after these abbreviations ("see Fig. 1"); rejoin the pieces.
+// "et al." and "etc." can end a sentence, so they join only text that reads as a continuation.
+const abbreviation =
+  /(?<![A-Za-z0-9])(?:Figs?|Eqs?|Refs?|Tab|Secs?|Nos?|Vol|vs|cf|ca|approx|e\.g|i\.e|Dr|Prof)\.[^\S\n]*$/;
+const softAbbreviation = /(?<![A-Za-z0-9])(?:al|etc)\.[^\S\n]*$/;
+const continuation = /^[\p{Ll}\p{N}([]/u;
+const joined = (a: string, b: string) =>
+  abbreviation.test(a) || (softAbbreviation.test(a) && continuation.test(b));
+function sentenceAt(text: string, lang: Lang, pos: number): [number, number] | null {
+  const parts = [...new Intl.Segmenter(lang, { granularity: "sentence" }).segment(text)];
+  let first = parts.findIndex((p) => pos < p.index + p.segment.length);
+  if (first < 0) return null;
+  let last = first;
+  while (first > 0 && joined(parts[first - 1].segment, parts[first].segment)) first--;
+  while (last < parts.length - 1 && joined(parts[last].segment, parts[last + 1].segment)) last++;
+  const from = parts[first].index;
+  const whole = text.slice(from, parts[last].index + parts[last].segment.length);
+  if (!whole.trim()) return null;
+  const start = from + whole.length - whole.trimStart().length;
+  return [start, start + whole.trim().length];
+}
 export function locate(text: string, lang: Lang, anchor: number, end: number): Selection | null {
   if (!text.trim()) return null;
   const pos = Math.min(anchor, text.length - 1);
-  const sentence = new Intl.Segmenter(lang, { granularity: "sentence" })
-    .segment(text)
-    .containing(pos);
-  if (!sentence?.segment.trim()) return null;
-  const start = sentence.index + sentence.segment.length - sentence.segment.trimStart().length;
+  const sentence = sentenceAt(text, lang, pos);
+  if (end > anchor) {
+    // A dragged range, without the blanks at its edges.
+    const picked = text.slice(anchor, end);
+    const start = anchor + picked.length - picked.trimStart().length;
+    const stop = start + picked.trim().length;
+    if (stop === start) return null;
+    const long = !sentence || (stop - start) * 2 >= sentence[1] - sentence[0];
+    return {
+      lang,
+      start,
+      end: stop,
+      wordStart: start,
+      wordEnd: stop,
+      prefers: long ? "sentence" : "word",
+    };
+  }
+  if (!sentence) return null;
   const word = new Intl.Segmenter(lang, { granularity: "word" }).segment(text).containing(pos);
+  const wordStart = word?.index ?? pos;
   return {
     lang,
-    start,
-    end: start + sentence.segment.trim().length,
-    wordStart: end > anchor ? anchor : (word?.index ?? pos),
-    wordEnd:
-      end > anchor ? end : (word?.index ?? pos) + (word?.isWordLike ? word.segment.length : 0),
+    start: sentence[0],
+    end: sentence[1],
+    wordStart,
+    wordEnd: wordStart + (word?.isWordLike ? word.segment.length : 0),
   };
 }
 

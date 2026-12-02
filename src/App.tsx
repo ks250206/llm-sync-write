@@ -39,8 +39,8 @@ import {
   type Selection,
 } from "./data";
 import { Dialog, Preferences } from "./Dialog";
-import { Pane } from "./Pane";
-import { changedRanges, planSync } from "./paragraphs";
+import { Pane, type PaneHandle } from "./Pane";
+import { changedRanges, paragraphSpans, planSync } from "./paragraphs";
 
 import { defaultStyle, type Settings } from "./settings";
 import {
@@ -90,6 +90,9 @@ export default function App() {
     return { ja: written("ja", ja), en: written("en", en) };
   }, [marking, base, dirty, ja, en]);
   const translation = useRef<AbortController | null>(null);
+  const panes = useRef<Record<Lang, PaneHandle | null>>({ ja: null, en: null });
+  // Until when each pane's scrolling is our own doing, not the author's.
+  const scripted = useRef({ ja: 0, en: 0 });
   const start = sel?.[mode === "word" ? "wordStart" : "start"] ?? 0;
   const end = sel?.[mode === "word" ? "wordEnd" : "end"] ?? 0;
   const lang = sel?.lang;
@@ -257,10 +260,40 @@ export default function App() {
       if (translation.current === controller) setSyncing(false);
     }
   }
+  // Keep the facing paragraph in sight: when the paragraph at the caret, or at the top of
+  // the view, has its counterpart scrolled out of the other pane, bring that into view.
+  function follow(from: Lang, caret?: number) {
+    const to = opposite(from);
+    const source = panes.current[from];
+    const target = panes.current[to];
+    const here = paragraphSpans(current.current[from]);
+    const there = paragraphSpans(current.current[to]);
+    if (!source || !target || !here.length || here.length !== there.length) return;
+    const k =
+      caret === undefined
+        ? here.findIndex((span) => source.measure(...span).bottom > 24)
+        : Math.max(
+            0,
+            here.findLastIndex(([start]) => start <= caret),
+          );
+    if (k < 0) return;
+    const a = source.measure(...here[k]);
+    const b = target.measure(...there[k]);
+    const size = b.bottom - b.top;
+    const hidden =
+      size <= b.height ? b.top < 0 || b.bottom > b.height : b.bottom <= 0 || b.top >= b.height;
+    if (!hidden) return;
+    // Line it up with its source where it fits, else show its start.
+    const edge = 16;
+    const top = Math.max(edge, Math.min(a.top, b.height - size - edge));
+    scripted.current[to] = performance.now() + 250;
+    target.scrollBy(b.top - top);
+  }
   function choose(lang: Lang, anchor: number, focus: number) {
     const target = locate(current.current[lang], lang, anchor, focus);
     setSel(target);
-    if (focus > anchor) setMode("word");
+    follow(lang, anchor);
+    if (target?.prefers) setMode(target.prefers);
   }
   async function more() {
     if (!lang || !selected) return;
@@ -438,8 +471,18 @@ export default function App() {
                 key={l}
                 lang={l}
                 text={draft[l]}
+                ref={(handle) => {
+                  panes.current[l] = handle;
+                }}
                 select={(a, b) => choose(l, a, b)}
-                change={(s) => edit(l, s)}
+                change={(s, caret) => {
+                  edit(l, s);
+                  // Measure once the new text is laid out.
+                  requestAnimationFrame(() => follow(l, caret));
+                }}
+                scrolled={() => {
+                  if (performance.now() > scripted.current[l]) follow(l);
+                }}
                 blur={() => void sync(l)}
                 selected={sel?.lang === l ? sel : null}
                 changes={changes[l]}
@@ -531,7 +574,9 @@ export default function App() {
           </div>
           <div className="assist-hint">
             <Lightbulb size={15} />
-            <span>文をクリックすると言い換えを、単語を選択すると類語を提案します。</span>
+            <span>
+              文をクリックすると言い換えを、単語を選択すると類語を提案します。文の範囲がずれたときは、ドラッグで選び直せます。
+            </span>
           </div>
         </section>
         <footer className="workspace-foot">
@@ -611,7 +656,7 @@ export default function App() {
               表現を推敲
             </h3>
             <p>
-              文をクリックして言い換え候補を表示します。単語をドラッグで選ぶと単語候補に切り替わります。「もっと候補を出す」で別の候補を追加できます。候補をクリックすると原稿に適用し、訳を更新します。
+              文をクリックして言い換え候補を表示します。単語をドラッグで選ぶと単語候補に切り替わります。文の範囲がずれたときは、ドラッグで選び直した範囲をそのまま使います。「もっと候補を出す」で別の候補を追加できます。候補をクリックすると原稿に適用し、訳を更新します。
             </p>
             <h3>
               <Zap size={17} />

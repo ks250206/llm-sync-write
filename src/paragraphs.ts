@@ -17,6 +17,10 @@ function blocks(text: string): Block[] {
   return out;
 }
 export const paragraphs = (text: string) => blocks(text).map((b) => b.text);
+export type Range = [start: number, end: number];
+// Where each paragraph sits in the text.
+export const paragraphSpans = (text: string): Range[] =>
+  blocks(text).map((b) => [b.start, b.start + b.text.length]);
 
 // For each current item, the index of the identical earlier item, or -1.
 function align(before: string[], now: string[]) {
@@ -73,8 +77,6 @@ export function planSync(baseSource: string, baseTarget: string, source: string)
     },
   };
 }
-
-export type Range = [start: number, end: number];
 
 // The parts of `now` that differ from `before`, as character ranges, for highlighting.
 // Paragraphs are compared first, then the words inside each rewritten paragraph.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { initialDraft } from "../src/data.ts";
+import { initialDraft, locate } from "../src/data.ts";
 import { changedRanges, paragraphs, planSync } from "../src/paragraphs.ts";
 import { defaults } from "../src/settings.ts";
 import {
@@ -106,4 +106,30 @@ test("highlights mark the words and paragraphs that differ from the previous ver
   const base = { ja: "前", en: "Before" };
   assert.equal(snapshot({ ...initialDraft, base }, "同期済み").draft.base, undefined);
   assert.deepEqual(snapshot({ ...initialDraft, dirty: ["ja"], base }, "編集中").draft.base, base);
+});
+test("a sentence is not cut at an abbreviation, and a dragged range is used as it is", () => {
+  const en =
+    "A cell was developed (Fig. 1). As shown by Smith et al. [3], it works. Other groups, e.g. Lee et al. The next one. See Eq. 2 and Refs. 4-6.";
+  const sentence = (text, lang, at) => {
+    const s = locate(text, lang, at, at);
+    return text.slice(s.start, s.end);
+  };
+  assert.equal(sentence(en, "en", 3), "A cell was developed (Fig. 1).");
+  assert.equal(sentence(en, "en", en.indexOf("[3]")), "As shown by Smith et al. [3], it works.");
+  assert.equal(sentence(en, "en", en.indexOf("Lee")), "Other groups, e.g. Lee et al.");
+  assert.equal(sentence(en, "en", en.indexOf("next")), "The next one.");
+  assert.equal(sentence(en, "en", en.indexOf("Refs")), "See Eq. 2 and Refs. 4-6.");
+  const ja = "本研究では手法を提案する（Fig. 1 参照）。次の文である。";
+  assert.equal(sentence(ja, "ja", 3), "本研究では手法を提案する（Fig. 1 参照）。");
+  assert.equal(sentence("第一段落 Fig.\n\n第二段落。", "ja", 1), "第一段落 Fig.");
+
+  // Dragging most of a sentence keeps sentence mode; a short stretch asks for word candidates.
+  const whole = locate(en, "en", 0, en.indexOf("As shown"));
+  assert.deepEqual(
+    [en.slice(whole.start, whole.end), whole.prefers],
+    ["A cell was developed (Fig. 1).", "sentence"],
+  );
+  const part = locate(en, "en", 2, 6);
+  assert.deepEqual([en.slice(part.wordStart, part.wordEnd), part.prefers], ["cell", "word"]);
+  assert.equal(locate(en, "en", 1, 2), null);
 });
