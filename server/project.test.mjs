@@ -4,6 +4,7 @@ import { initialDraft, locate } from "../src/data.ts";
 import { carryRanges, changedRanges, paragraphs, planSync } from "../src/paragraphs.ts";
 import { defaults } from "../src/settings.ts";
 import {
+  keepSnapshots,
   maxSnapshots,
   packProject,
   parseProject,
@@ -14,8 +15,11 @@ import {
 } from "../src/project.ts";
 
 test("gzip round trip preserves bilingual drafts, all checkpoints, and writing preferences", async () => {
-  const checkpoints = Array.from({ length: maxSnapshots }, (_, i) =>
-    snapshot({ ...initialDraft, en: "測定 " + i }, "測定結果 " + i),
+  // As many snapshots as history holds: the saved ones and the automatic ones.
+  const checkpoints = Array.from({ length: maxSnapshots * 2 }, (_, i) =>
+    i % 2
+      ? snapshot({ ...initialDraft, en: "測定 " + i }, "編集前")
+      : snapshot({ ...initialDraft, en: "測定 " + i }, "測定結果 " + i, true),
   );
   const value = project(
     {
@@ -53,8 +57,30 @@ test("a stored project with one bad field keeps its manuscript and valid checkpo
   const kept = snapshot(draft, "手動保存");
   const stored = project(draft, { ...defaults, model: "my model" }, [kept, kept, { id: "x" }]);
   assert.throws(() => parseProject(stored));
-  assert.deepEqual(recoverProject(stored), project(draft, defaults, [kept]));
+  // Stored before saved snapshots were marked: a label of the author's own marks one.
+  assert.deepEqual(recoverProject(stored), project(draft, defaults, [{ ...kept, manual: true }]));
   assert.deepEqual(recoverProject(null), project(initialDraft, defaults, []));
+});
+test("automatic snapshots never push out one the author saved", () => {
+  const saved = snapshot(initialDraft, "投稿版", true);
+  let list = [saved];
+  for (let i = 0; i < maxSnapshots * 3; i++)
+    list = keepSnapshots([snapshot(initialDraft, "編集前"), ...list]);
+  assert.equal(list.length, maxSnapshots + 1);
+  assert.equal(list.at(-1), saved);
+  // Saved ones have their own limit, and the oldest of them goes first.
+  for (let i = 0; i < maxSnapshots; i++)
+    list = keepSnapshots([snapshot(initialDraft, "版 " + i, true), ...list]);
+  assert.equal(list.filter((s) => s.manual).length, maxSnapshots);
+  assert.ok(!list.includes(saved));
+  const old = project(initialDraft, defaults, [
+    snapshot(initialDraft, "編集前"),
+    snapshot(initialDraft, "投稿版"),
+  ]);
+  assert.deepEqual(
+    parseProject(old).snapshots.map((s) => s.manual),
+    [undefined, true],
+  );
 });
 test("sync translates only what changed and keeps every other translation to the letter", () => {
   assert.deepEqual(paragraphs("  一\n \n\n二\n続き \n"), ["一", "二\n続き"]);

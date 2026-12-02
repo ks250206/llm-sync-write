@@ -1,10 +1,25 @@
 import { initialDraft, type Draft, type Pair } from "./data.ts";
 import { defaults, readSettings, type Settings } from "./settings.ts";
 
+// History keeps this many snapshots the author saved and as many that were recorded
+// automatically. The two are counted apart: automatic ones come with every round of edits and
+// must not push a saved one out.
 export const maxSnapshots = 20;
 const maxBytes = 10 * 1024 * 1024;
 export const projectKey = "syncwrite.project.v1";
-export type Snapshot = { id: string; date: string; label: string; draft: Draft };
+export type Snapshot = { id: string; date: string; label: string; draft: Draft; manual?: true };
+// The newest snapshots of each kind, in their order. `list` is newest first.
+export function keepSnapshots(list: Snapshot[]): Snapshot[] {
+  const seen = { saved: 0, recorded: 0 };
+  return list.filter((s) => ++seen[s.manual ? "saved" : "recorded"] <= maxSnapshots);
+}
+// Labels of the automatic snapshots. Projects stored before saved snapshots were marked hold
+// them without the mark: there, any other label is one the author saved.
+const recorded = ["編集前", "候補の適用前", "復元前", "同期元の選択前", "英文の再生成前"];
+const marked = (list: Snapshot[]) =>
+  list.some((s) => s.manual)
+    ? list
+    : list.map((s): Snapshot => (recorded.includes(s.label) ? s : { ...s, manual: true }));
 export type Project = {
   format: "syncwrite";
   version: 1;
@@ -64,6 +79,7 @@ function validSnapshot(value: unknown): value is Snapshot {
     Number.isFinite(Date.parse(s.date)) &&
     typeof s.label === "string" &&
     s.label.length <= 80 &&
+    (s.manual === undefined || s.manual === true) &&
     validDraft(s.draft)
   );
 }
@@ -78,12 +94,12 @@ export function parseProject(value: unknown): Project {
     !validDraft(p.draft) ||
     !settings ||
     !Array.isArray(p.snapshots) ||
-    p.snapshots.length > maxSnapshots ||
+    p.snapshots.length > maxSnapshots * 2 ||
     !p.snapshots.every(validSnapshot) ||
     new Set(p.snapshots.map((s) => s.id)).size !== p.snapshots.length
   )
     throw new Error("原稿、設定、または履歴のデータが正しくありません。");
-  return project(p.draft, settings, p.snapshots);
+  return project(p.draft, settings, keepSnapshots(marked(p.snapshots)));
 }
 // Keep every valid part of a stored project, so one bad field cannot discard the manuscript.
 export function recoverProject(value: unknown): Project {
@@ -94,7 +110,7 @@ export function recoverProject(value: unknown): Project {
   return project(
     validDraft(p.draft) ? p.draft : initialDraft,
     readSettings(p.settings) ?? defaults,
-    snapshots.slice(0, maxSnapshots),
+    keepSnapshots(marked(snapshots)),
   );
 }
 export function loadProject(): Project {
@@ -115,7 +131,7 @@ export function loadProject(): Project {
     return project(initialDraft, defaults, []);
   }
 }
-export function snapshot(draft: Draft, label: string): Snapshot {
+export function snapshot(draft: Draft, label: string, manual = false): Snapshot {
   // History keeps the texts: what is highlighted is left out, and the pair that a sync
   // compares against stays only while there are unsynced edits to translate.
   const { base, mark: _, applied: __, ...texts } = draft;
@@ -124,6 +140,7 @@ export function snapshot(draft: Draft, label: string): Snapshot {
     date: new Date().toISOString(),
     label,
     draft: draft.dirty.length && base ? { ...texts, base } : texts,
+    ...(manual ? { manual: true as const } : {}),
   };
 }
 export async function packProject(value: Project) {

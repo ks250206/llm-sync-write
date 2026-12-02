@@ -40,8 +40,8 @@ import { carryRanges, changedRanges, paragraphSpans, planSync, type Range } from
 
 import { defaultStyle, type Settings } from "./settings";
 import {
+  keepSnapshots,
   loadProject,
-  maxSnapshots,
   project,
   projectKey,
   snapshot,
@@ -99,6 +99,11 @@ export default function App() {
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState("");
   const [saveError, setSaveError] = useState(false);
+  // What this tab last read from or wrote to the browser's storage, and whether another tab
+  // has written since. An outdated tab stops saving: it would put its older manuscript over
+  // the newer one.
+  const stored = useRef<Partial<Project>>(initial);
+  const [outdated, setOutdated] = useState(false);
   const [toast, setToast] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [marking, setMarking] = useState(true);
@@ -128,13 +133,26 @@ export default function App() {
   const selected = context.slice(start, end);
 
   useEffect(() => {
+    const was = stored.current;
+    if (outdated) return;
+    if (was.draft === draft && was.settings === settings && was.snapshots === snapshots) return;
     try {
       localStorage.setItem(projectKey, JSON.stringify(project(draft, settings, snapshots)));
+      stored.current = { draft, settings, snapshots };
       setSaveError(false);
     } catch {
       setSaveError(true);
     }
-  }, [draft, settings, snapshots]);
+  }, [draft, settings, snapshots, outdated]);
+  useEffect(() => {
+    // Fires only for what other tabs write.
+    const changed = (e: StorageEvent) => {
+      if (e.storageArea === localStorage && (e.key === projectKey || e.key === null))
+        setOutdated(true);
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, []);
   useEffect(() => {
     if (toast) {
       const id = setTimeout(() => setToast(""), 2800);
@@ -251,9 +269,9 @@ export default function App() {
     redraw((n) => n + 1);
     setToast(direction < 0 ? "ひとつ前の状態に戻しました" : "ひとつ先の状態に進めました");
   }
-  function remember(label: string) {
-    const entry = snapshot(current.current, label);
-    setSnapshots((prev) => [entry, ...prev].slice(0, maxSnapshots));
+  function remember(label: string, manual = false) {
+    const entry = snapshot(current.current, label, manual);
+    setSnapshots((prev) => keepSnapshots([entry, ...prev]));
   }
   function stopPending() {
     translation.current?.abort();
@@ -281,6 +299,25 @@ export default function App() {
     setSnapshots(p.snapshots);
     setDialog(null);
     setToast(undo ? "読み込みを取り消しました" : "プロジェクトを読み込みました");
+  }
+  // Takes over what another tab saved, in place of this tab's older state.
+  function reload() {
+    const latest = loadProject();
+    history.current = { past: [], future: [] };
+    stopPending();
+    clearTimeout(idle.current);
+    stored.current = latest;
+    update(latest.draft);
+    setSettings(latest.settings);
+    setSnapshots(latest.snapshots);
+    setOutdated(false);
+    setToast("最新の内容を読み込みました");
+  }
+  // Or keeps this tab's state, and saves it over what the other tab wrote.
+  function keepMine() {
+    stored.current = {};
+    setOutdated(false);
+    setToast("このタブの内容を保存しました");
   }
   // `written` marks what a candidate changed in `value`; typing passes none.
   function edit(lang: Lang, value: string, label?: string, written: Range[] = []) {
@@ -312,19 +349,13 @@ export default function App() {
     });
   }
   // Translate the sentences and paragraphs that changed since the panes last matched, or the
-  // whole text when there is no earlier translation to build on.
-  async function translate(
-    d: Draft,
-    lang: Lang,
-    preferences: Settings,
-    signal: AbortSignal,
-    whole: boolean,
-  ) {
+  // whole text when there is no earlier pair to build on.
+  async function translate(d: Draft, lang: Lang, preferences: Settings, signal: AbortSignal) {
     const source = d[lang];
     const sample = defaultStyle(preferences) ? sampleTranslation(lang, source) : undefined;
     if (sample !== undefined || !source.trim()) return sample ?? "";
     const reference = d.base?.[opposite(lang)];
-    const plan = !whole && d.base && planSync(d.base[lang], d.base[opposite(lang)], source, lang);
+    const plan = d.base && planSync(d.base[lang], d.base[opposite(lang)], source, lang);
     if (plan && !plan.jobs.length) return plan.merge([]);
     if (plan && plan.jobs.length <= maxJobs && reference !== undefined) {
       try {
@@ -344,12 +375,7 @@ export default function App() {
     }
     return (await requestAI("translate", lang, source, "", preferences, signal)).text;
   }
-  async function sync(
-    lang: Lang,
-    resolveConflict = false,
-    preferences: Settings = settings,
-    whole = false,
-  ) {
+  async function sync(lang: Lang, resolveConflict = false, preferences: Settings = settings) {
     const d = current.current;
     if (resolveConflict && d.dirty.length > 1) remember("同期元の選択前");
     if (!d.dirty.includes(lang) || (d.dirty.length > 1 && !resolveConflict)) return;
@@ -359,7 +385,7 @@ export default function App() {
     setSyncError("");
     setSyncing(true);
     try {
-      const text = await translate(d, lang, preferences, controller.signal, whole);
+      const text = await translate(d, lang, preferences, controller.signal);
       if (controller.signal.aborted) return;
       if (text.length > 32000)
         throw new Error(
@@ -637,11 +663,22 @@ export default function App() {
               </button>
             </div>
           </div>
+          {outdated && (
+            <div className="sync-note attention" role="alert">
+              <span>
+                別のタブでこの原稿が更新されました。上書きを防ぐため、このタブでの変更は保存していません。
+              </span>
+              <button onClick={reload}>
+                <RefreshCw size={12} />
+                最新の内容を読み込む
+              </button>
+              <button onClick={keepMine}>このタブの内容で保存する</button>
+            </div>
+          )}
           {(conflict || syncError) && (
             <div className="sync-note attention">
-              <span>
-                {conflict ? "両側に編集があります。どちらの原稿から同期しますか？" : syncError}
-              </span>
+              {syncError && <span role="alert">{syncError}</span>}
+              {conflict && <span>両側に編集があります。どちらの原稿から同期しますか？</span>}
               {draft.dirty.map((l) => (
                 <button
                   key={l}
@@ -724,7 +761,7 @@ export default function App() {
           </button>
           <span>
             <CloudCheck size={15} />
-            {saveError ? "端末への保存に失敗" : "この端末に保存済み"}
+            {outdated ? "保存を停止中" : saveError ? "端末への保存に失敗" : "この端末に保存済み"}
           </span>
         </footer>
       </main>
@@ -745,12 +782,14 @@ export default function App() {
               update({
                 ...d,
                 dirty: ["ja"],
-                base: d.dirty.length ? d.base : { ja: d.ja, en: d.en },
+                // With no earlier pair to build on, every paragraph is translated anew in the
+                // new style. That holds until a sync succeeds: also for a retry after a
+                // failure, and after the page is loaded again.
+                base: undefined,
                 // Show what the regeneration changes.
                 mark: { lang: "en", text: d.en },
               });
-              // Every paragraph is regenerated in the new style.
-              void sync("ja", false, s, true);
+              void sync("ja", false, s);
             } else if ((syncing || syncError) && d.dirty.length === 1) {
               // Opening this dialog blurs the pane and starts a sync; redo it with the new settings.
               void sync(d.dirty[0], false, s);
@@ -764,7 +803,7 @@ export default function App() {
           items={snapshots}
           close={() => setDialog(null)}
           add={(label) => {
-            remember(label);
+            remember(label, true);
             setToast("スナップショットを保存しました");
           }}
           restore={restore}
@@ -830,7 +869,11 @@ export default function App() {
           setInstruction={(text) =>
             setTyped({ ...typed, [mode === "generate" ? "generate" : "instruct"]: text })
           }
-          ask={setAsked}
+          ask={(text) => {
+            setAsked(text);
+            // The same instruction sent again asks again.
+            retryAssist((n) => n + 1);
+          }}
           asked={asked}
           hasSentence={sel.end > sel.start}
           hasWord={sel.wordEnd > sel.wordStart}
