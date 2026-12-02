@@ -739,8 +739,40 @@ dialog::backdrop {
   outline-offset: 0;
   border-color: #7f96c2;
 }
+.instruct-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 .instruct-form .primary-button {
-  align-self: flex-end;
+  flex: none;
+}
+.materials-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+  color: #2a3449;
+  cursor: pointer;
+}
+.materials-row:has(input:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
+.materials-row small {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.candidate-sources {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .model-facts {
   padding: 9px 12px;

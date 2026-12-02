@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "node:http";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, delimiter } from "node:path";
 import { tmpdir } from "node:os";
-import { cliArgs, generate, promptFor, validate, writingApi } from "./bridge.mjs";
+import { cliArgs, generate, listMaterials, promptFor, validate, writingApi } from "./bridge.mjs";
 
 import {
   claudeModels,
@@ -354,4 +354,104 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
     (await list({ "X-SyncWrite": "1", origin: "https://elsewhere.example" })).status,
     403,
   );
+});
+
+test("reference materials are read from their folder, only for text written to an instruction", async (t) => {
+  const asked = { ...body, operation: "insert", offset: 4, instruction: "結果を書く" };
+  // Only an instruction may ask for them.
+  validate({ ...asked, materials: true });
+  validate({
+    ...body,
+    operation: "sentence",
+    selection: "研究",
+    instruction: "短く",
+    materials: true,
+  });
+  validate({ ...body, materials: false });
+  for (const bad of [
+    { ...body, materials: true },
+    { ...body, operation: "word", selection: "研究", materials: true },
+    { ...body, operation: "sentence", selection: "研究", materials: true },
+    { ...asked, materials: "notes" },
+  ])
+    assert.throws(() => validate(bad), { status: 400 });
+  // The CLIs get tools for reading, and nothing else.
+  const claude = cliArgs({ ...settings, provider: "claude" }, "", true);
+  assert.equal(claude[claude.indexOf("--tools") + 1], "Read,Glob,Grep");
+  assert.equal(cliArgs({ ...settings, provider: "claude" }, "")[claude.indexOf("--tools") + 1], "");
+  const codex = cliArgs({ ...settings, provider: "codex" }, "out", true);
+  assert.equal(codex[codex.indexOf("--sandbox") + 1], "read-only");
+  assert.ok(!codex.includes("shell_tool"));
+  assert.ok(cliArgs({ ...settings, provider: "codex" }, "out").includes("shell_tool"));
+  const prompt = promptFor({ ...asked, materials: ["notes.md"] });
+  assert.match(prompt, /Use tools only to read files in the working directory/);
+  assert.match(prompt, /"sources":\["file name"\]/);
+  assert.deepEqual(JSON.parse(prompt.split("\n").pop()).materials, ["notes.md"]);
+  assert.match(promptFor(asked), /Never use tools/);
+  assert.equal(JSON.parse(promptFor(asked).split("\n").pop()).materials, undefined);
+
+  const fixture = await mkdtemp(join(tmpdir(), "syncwrite-materials-"));
+  const folder = join(fixture, "materials");
+  const { PATH: envPath, SYNCWRITE_MATERIALS: envFolder } = process.env;
+  t.after(async () => {
+    process.env.PATH = envPath;
+    if (envFolder === undefined) delete process.env.SYNCWRITE_MATERIALS;
+    else process.env.SYNCWRITE_MATERIALS = envFolder;
+    await rm(fixture, { recursive: true, force: true });
+  });
+  process.env.SYNCWRITE_MATERIALS = folder;
+  assert.equal(await listMaterials(), null);
+  await assert.rejects(generate({ ...asked, materials: true }), {
+    status: 400,
+    message: /素材フォルダがありません/,
+  });
+  await mkdir(join(folder, "data"), { recursive: true });
+  await assert.rejects(generate({ ...asked, materials: true }), {
+    status: 400,
+    message: /ファイルがありません/,
+  });
+  await writeFile(join(folder, "notes.md"), "容量は 42 mAh");
+  await writeFile(join(folder, "data", "results.csv"), "v,q\n4.2,42");
+  await writeFile(join(folder, ".secret"), "hidden");
+  assert.deepEqual(await listMaterials(), ["data/results.csv", "notes.md"]);
+  // A stand-in CLI that answers with what it finds in its working directory.
+  for (const provider of ["codex", "claude"]) {
+    const path = join(fixture, provider);
+    await writeFile(
+      path,
+      [
+        "#!/usr/bin/env node",
+        "const fs = require('node:fs');",
+        "const data = JSON.parse(fs.readFileSync(0,'utf8').trim().split('\\n').pop());",
+        "const here = fs.existsSync('notes.md') ? fs.readFileSync('notes.md','utf8') : '素材なし';",
+        "const output = JSON.stringify({options:[{label:'要約',text:here,sources:['notes.md','./data/results.csv','invented.txt','notes.md',7]}],listed:data.materials});",
+        "const i=process.argv.indexOf('--output-last-message');",
+        "i<0 ? process.stdout.write(output) : fs.writeFileSync(process.argv[i+1],output);",
+      ].join("\n"),
+    );
+    await chmod(path, 0o755);
+  }
+  process.env.PATH = fixture + delimiter + envPath;
+  for (const provider of ["codex", "claude"]) {
+    const req = { ...asked, settings: { ...settings, provider } };
+    // Sources are the files that exist, each once.
+    assert.deepEqual(await generate({ ...req, materials: true }), {
+      options: [
+        { label: "要約", text: "容量は 42 mAh", sources: ["notes.md", "data/results.csv"] },
+      ],
+    });
+    // Without the option, the CLI works in an empty folder and names no sources.
+    assert.deepEqual(await generate(req), { options: [{ label: "要約", text: "素材なし" }] });
+  }
+  const server = createServer((req, res) => writingApi(req, res, () => res.writeHead(404).end()));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = "http://127.0.0.1:" + server.address().port + "/api/materials";
+  assert.deepEqual(await (await fetch(url, { headers: { "X-SyncWrite": "1" } })).json(), {
+    folder,
+    count: 2,
+  });
+  assert.equal((await fetch(url)).status, 403);
+  process.env.SYNCWRITE_MATERIALS = join(fixture, "nowhere");
+  assert.equal((await (await fetch(url, { headers: { "X-SyncWrite": "1" } })).json()).count, null);
 });

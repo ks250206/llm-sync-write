@@ -25,10 +25,12 @@ import {
   locate,
   opposite,
   requestAI,
+  requestMaterials,
   sampleOptions,
   sampleTranslation,
   type Draft,
   type Lang,
+  type Materials,
   type Rewrite,
   type Option,
   type Selection,
@@ -86,6 +88,10 @@ export default function App() {
   // The instruction being typed for a rewrite, and the one sent for the open menu.
   const [typed, setTyped] = useState({ instruct: "", generate: "" });
   const [asked, setAsked] = useState("");
+  // Whether the CLI reads the reference materials for text written to an instruction: off
+  // unless the author turns it on. And what the bridge says about their folder.
+  const [reading, setReading] = useState(false);
+  const [materials, setMaterials] = useState<Materials | null>(null);
   // The sentence and word under the pointer.
   const [hover, setHover] = useState<Selection | null>(null);
   // Earlier and later states of both panes, for back and forward. A step is one round of
@@ -250,11 +256,17 @@ export default function App() {
   function request() {
     const instruction = mode === "instruct" || mode === "generate" ? asked : undefined;
     if (!mode || instruction === "") return null;
+    // Materials are read only for an instruction, and only when their folder has files.
+    const read = (reading && instruction !== undefined && !!materials?.count) || undefined;
     if (mode === "generate")
-      return { kind: "insert" as const, text: "", extra: { offset: at, instruction } };
+      return {
+        kind: "insert" as const,
+        text: "",
+        extra: { offset: at, instruction, materials: read },
+      };
     if (!selected.trim()) return null;
     const kind = mode === "word" ? ("word" as const) : ("sentence" as const);
-    return { kind, text: selected, extra: { offset: start, instruction } };
+    return { kind, text: selected, extra: { offset: start, instruction, materials: read } };
   }
 
   function update(next: Draft) {
@@ -537,6 +549,14 @@ export default function App() {
     const upTo = target.prefers === "word" ? target.wordEnd : Math.max(target.end, anchor);
     setSpot(pane ? pane.spot(from, upTo) : null);
   }
+  // The folder may have been filled since: look each time the instruction form opens.
+  const typing = mode === "instruct" || mode === "generate";
+  useEffect(() => {
+    if (!typing) return;
+    const controller = new AbortController();
+    requestMaterials(controller.signal).then(setMaterials, () => {});
+    return () => controller.abort();
+  }, [typing]);
   function closeMenu() {
     setSel(null);
     setMode(null);
@@ -906,7 +926,10 @@ export default function App() {
               表現を推敲
             </h3>
             <p>
-              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」「指示して書き換え」「ここに文章を生成」のメニューが出て、選ぶと候補のリストを表示します。「指示して書き換え」では、「もっと簡潔に」のように書き換え方を文章で指示できます。「ここに文章を生成」では、クリックした位置に、指示した内容の文章を割り込ませます。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、原稿名の右の「戻る」「進む」（メニュー左端の矢印も同じ）で、編集と訳をまとめて前後の状態に切り替えられます。このとき翻訳は行いません。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
+              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」「指示して書き換え」「ここに文章を生成」のメニューが出て、選ぶと候補のリストを表示します。「指示して書き換え」では、「もっと簡潔に」のように書き換え方を文章で指示できます。「ここに文章を生成」では、クリックした位置に、指示した内容の文章を割り込ませます。この
+              2 つでは、指示欄の「素材を参照する」にチェックを入れると、アプリを起動した場所の
+              materials
+              フォルダに置いた資料を読んで書きます。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、原稿名の右の「戻る」「進む」（メニュー左端の矢印も同じ）で、編集と訳をまとめて前後の状態に切り替えられます。このとき翻訳は行いません。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
               Alt＋Enter でメニューを開けます。
             </p>
             <h3>
@@ -941,6 +964,9 @@ export default function App() {
           setInstruction={(text) =>
             setTyped({ ...typed, [mode === "generate" ? "generate" : "instruct"]: text })
           }
+          materials={materials}
+          reading={reading}
+          setReading={setReading}
           ask={(text) => {
             setAsked(text);
             // The same instruction sent again asks again.
