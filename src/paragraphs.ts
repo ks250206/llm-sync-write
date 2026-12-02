@@ -186,47 +186,72 @@ export function planSync(
 }
 
 // The parts of `now` that differ from `before`, as character ranges, for highlighting.
-// Paragraphs are compared first, then the words inside each rewritten paragraph.
+// Paragraphs are compared first, then the sentences of a rewritten paragraph, then the words
+// of a rewritten sentence. A sentence that changed for the most part is marked whole.
 export function changedRanges(before: string, now: string, lang: string): Range[] {
   if (!before.trim() || before === now) return [];
-  const old = blocks(before);
-  const cur = blocks(now);
-  const match = align(
-    old.map((b) => b.text),
-    cur.map((b) => b.text),
-  );
   const words = new Intl.Segmenter(lang, { granularity: "word" });
+  // Japanese has no spaces, and particles of a character or two often survive a rewrite by
+  // chance: they join the marks around them, and a mark of one such character says nothing.
+  const reach = lang === "ja" ? 2 : 1;
   const ranges: Range[] = [];
-  // Join marks on one line separated only by spaces or a stray character, so a phrase reads
-  // as one mark.
   const add = (start: number, end: number) => {
     const last = ranges.at(-1);
     const between = last ? now.slice(last[1], start) : "\n";
-    if (last && !between.includes("\n") && between.trim().length <= 1) last[1] = end;
+    if (last && !between.includes("\n") && between.trim().length <= reach) last[1] = end;
     else ranges.push([start, end]);
   };
-  let next = 0; // the earliest old paragraph not yet matched or paired
-  for (let j = 0; j < cur.length; j++) {
-    if (match[j] >= 0) {
-      next = match[j] + 1;
-      continue;
-    }
-    const { text, start } = cur[j];
-    const anchor = match.find((m, k) => k > j && m >= 0) ?? old.length;
-    if (next >= anchor) {
-      add(start, start + text.length); // a new paragraph
-      continue;
-    }
-    // A rewritten paragraph: mark the words its earlier version did not have.
-    const tokens = [...words.segment(text)];
-    const kept = align(
-      [...words.segment(old[next++].text)].map((t) => t.segment),
-      tokens.map((t) => t.segment),
+  // Pairs each piece of the new text with the old piece it replaces, as the planner does.
+  function compare(
+    old: string[],
+    pieces: Range[],
+    text: string,
+    onChanged: (old: string, piece: Range) => void,
+  ) {
+    const match = align(
+      old,
+      pieces.map(([from, to]) => text.slice(from, to)),
     );
-    const marks = tokens.filter((t, k) => kept[k] < 0 && t.segment.trim());
-    const size = marks.reduce((sum, t) => sum + t.segment.length, 0);
-    if (size > text.length * 0.6) add(start, start + text.length);
-    else for (const t of marks) add(start + t.index, start + t.index + t.segment.length);
+    let next = 0;
+    pieces.forEach((piece, j) => {
+      if (match[j] >= 0) return void (next = match[j] + 1);
+      const anchor = match.find((m, k) => k > j && m >= 0) ?? old.length;
+      if (next >= anchor) add(piece[0], piece[1]); // new text
+      else onChanged(old[next++], piece);
+    });
   }
-  return ranges;
+  compare(paragraphs(before), paragraphSpans(now), now, (oldParagraph, [start, end]) => {
+    const paragraph = now.slice(start, end);
+    const sentences = sentenceSpans(paragraph, lang).map(([a, b]): Range => [start + a, start + b]);
+    const earlier = sentenceSpans(oldParagraph, lang).map(([a, b]) => oldParagraph.slice(a, b));
+    compare(earlier, sentences, now, (oldSentence, [from, to]) => {
+      const tokens = [...words.segment(now.slice(from, to))];
+      const kept = align(
+        [...words.segment(oldSentence)].map((t) => t.segment),
+        tokens.map((t) => t.segment),
+      );
+      const marks = tokens.filter((t, k) => kept[k] < 0 && t.segment.trim());
+      const size = marks.reduce((sum, t) => sum + t.segment.length, 0);
+      if (size * 2 > to - from) add(from, to);
+      else for (const t of marks) add(from + t.index, from + t.index + t.segment.length);
+    });
+  });
+  return ranges.filter(([from, to]) => !/^[\p{sc=Hiragana}\p{P}]$/u.test(now.slice(from, to)));
+}
+
+// Carries marks over an edit of the text they sit in. Marks after the edited stretch move
+// with the text, and the stretch itself loses its mark: what was typed there is the author's.
+export function carryRanges(ranges: Range[], before: string, after: string): Range[] {
+  const most = Math.min(before.length, after.length);
+  let head = 0;
+  while (head < most && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < most - head && before[before.length - 1 - tail] === after[after.length - 1 - tail])
+    tail++;
+  const cut = before.length - tail;
+  const shift = after.length - before.length;
+  return ranges.flatMap(([start, end]): Range[] => [
+    ...(start < head ? [[start, Math.min(end, head)] as Range] : []),
+    ...(end > cut ? [[Math.max(start, cut) + shift, end + shift] as Range] : []),
+  ]);
 }

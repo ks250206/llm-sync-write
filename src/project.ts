@@ -32,6 +32,21 @@ function validDraft(value: unknown): value is Draft {
     typeof d.title === "string" &&
     d.title.length <= 80 &&
     (d.base === undefined || validPair(d.base)) &&
+    (d.mark === undefined ||
+      ((d.mark?.lang === "ja" || d.mark?.lang === "en") &&
+        typeof d.mark.text === "string" &&
+        d.mark.text.length <= 32000)) &&
+    (d.applied === undefined ||
+      ((d.applied?.lang === "ja" || d.applied?.lang === "en") &&
+        Array.isArray(d.applied.ranges) &&
+        d.applied.ranges.length <= 2000 &&
+        d.applied.ranges.every(
+          (r) =>
+            Array.isArray(r) &&
+            r.length === 2 &&
+            r.every((n) => Number.isInteger(n) && n >= 0 && n <= 32000) &&
+            r[0] <= r[1],
+        ))) &&
     Array.isArray(d.dirty) &&
     d.dirty.length <= 2 &&
     new Set(d.dirty).size === d.dirty.length &&
@@ -101,13 +116,14 @@ export function loadProject(): Project {
   }
 }
 export function snapshot(draft: Draft, label: string): Snapshot {
-  // A synced draft keeps `base` only to highlight what the sync wrote; history can do without.
-  const { base: _, ...synced } = draft;
+  // History keeps the texts: what is highlighted is left out, and the pair that a sync
+  // compares against stays only while there are unsynced edits to translate.
+  const { base, mark: _, applied: __, ...texts } = draft;
   return {
     id: crypto.randomUUID(),
     date: new Date().toISOString(),
     label,
-    draft: draft.dirty.length ? draft : synced,
+    draft: draft.dirty.length && base ? { ...texts, base } : texts,
   };
 }
 export async function packProject(value: Project) {

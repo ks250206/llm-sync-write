@@ -80,11 +80,17 @@ export function codexModels(catalog: unknown): ModelChoice[] {
   });
 }
 export const levels = ["とても平易", "平易", "標準", "やや高度", "高度"];
-export type Settings = {
+// Which CLI answers, and how: one choice for rewrites and, when set, another for translation.
+export type Ai = {
   provider: "codex" | "claude";
   model: string;
   effort: string;
   speed: "standard" | "fast";
+};
+// The fields of `Ai` at the top are the AI for rewrites (sentence, word, by instruction).
+// `translation` is the AI for syncing the two languages; null uses the same one.
+export type Settings = Ai & {
+  translation: Ai | null;
   dialect: "US" | "UK";
   complexity: number;
   instructions: string;
@@ -96,6 +102,7 @@ export const defaults: Settings = {
   model: "",
   effort: "default",
   speed: "standard",
+  translation: null,
   dialect: "US",
   complexity: 2,
   instructions: "",
@@ -113,16 +120,29 @@ export const validTimeout = (seconds: unknown) =>
   (seconds as number) >= timeoutRange.min &&
   (seconds as number) <= timeoutRange.max;
 export const validModel = (model: string) => /^(?:[A-Za-z0-9][A-Za-z0-9._:/-]{0,99})?$/.test(model);
-export function validSettings(value: unknown): value is Settings {
+export function validAi(value: unknown): value is Ai {
   if (!value || typeof value !== "object") return false;
+  const a = value as Partial<Ai>;
+  return (
+    (a.provider === "codex" || a.provider === "claude") &&
+    typeof a.effort === "string" &&
+    efforts[a.provider].includes(a.effort) &&
+    typeof a.model === "string" &&
+    validModel(a.model) &&
+    (a.speed === "standard" || a.speed === "fast")
+  );
+}
+export const pickAi = ({ provider, model, effort, speed }: Ai): Ai => ({
+  provider,
+  model,
+  effort,
+  speed,
+});
+export function validSettings(value: unknown): value is Settings {
+  if (!validAi(value)) return false;
   const s = value as Partial<Settings>;
   return (
-    (s.provider === "codex" || s.provider === "claude") &&
-    typeof s.effort === "string" &&
-    efforts[s.provider].includes(s.effort) &&
-    typeof s.model === "string" &&
-    validModel(s.model) &&
-    (s.speed === "standard" || s.speed === "fast") &&
+    (s.translation === null || validAi(s.translation)) &&
     (s.dialect === "US" || s.dialect === "UK") &&
     typeof s.complexity === "number" &&
     Number.isInteger(s.complexity) &&

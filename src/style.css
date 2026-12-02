@@ -152,6 +152,13 @@ p {
   border: 1px solid #cfd6e3;
   color: #36445c;
 }
+.outline-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.step-button {
+  padding-inline: 9px;
+}
 .outline-button[aria-pressed="true"] {
   background: #e9f5f1;
   border-color: #9fd0c2;
@@ -381,6 +388,14 @@ textarea.paper-text::placeholder {
 .mirror .word {
   color: #1d5fd1;
 }
+/* Where generated text will go: a bar that takes no room in the line. */
+.mirror .insert-point {
+  display: inline-block;
+  width: 0;
+  height: 1.2em;
+  vertical-align: text-bottom;
+  outline: 1.5px solid #1d5fd1;
+}
 .mirror .changed {
   color: #0d7a5f;
   text-decoration: underline;
@@ -481,6 +496,16 @@ textarea.paper-text::placeholder {
 .workspace-foot > * {
   gap: 6px;
 }
+.workspace-foot .ai-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.workspace-foot .ai-choice + .ai-choice {
+  padding-left: 10px;
+  border-left: 1px solid #d5dcea;
+  margin-left: 4px;
+}
 .workspace-foot b {
   font:
     600 12px Hind,
@@ -566,6 +591,9 @@ dialog::backdrop {
   gap: 15px;
 }
 .dialog-foot {
+  /* Stays in reach while a long form scrolls. */
+  position: sticky;
+  bottom: 0;
   border-top: 1px solid var(--border);
   border-bottom: 0;
   justify-content: flex-end;

@@ -30,6 +30,14 @@ test("validates models, per-provider effort and selected text before invoking a 
     { settings: { ...settings, idle: -1 } },
     { settings: { ...settings, idle: 61 } },
     { settings: { ...settings, idle: "2" } },
+    {
+      settings: {
+        ...settings,
+        translation: { provider: "claude", model: "", effort: "ultra", speed: "fast" },
+      },
+    },
+    { settings: { ...settings, translation: {} } },
+    { settings: { ...settings, translation: undefined } },
     { paragraphs: ["研究原稿"] },
     { paragraphs: ["別の段落"], reference: "" },
     { paragraphs: [], reference: "" },
@@ -41,6 +49,10 @@ test("validates models, per-provider effort and selected text before invoking a 
     { operation: "sentence", selection: "研究原稿", instruction: " " },
     { operation: "sentence", selection: "研究原稿", instruction: "x".repeat(1001) },
     { instruction: "短く" },
+    { operation: "insert", offset: 2 },
+    { operation: "insert", offset: 5, instruction: "結論を書く" },
+    { operation: "insert", offset: -1, instruction: "結論を書く" },
+    { operation: "insert", offset: 2, instruction: "" },
     { operation: "word", selection: "研究", exclude: Array(31).fill("原稿") },
   ])
     assert.throws(() => validate({ ...body, ...invalid }));
@@ -49,7 +61,8 @@ test("validates models, per-provider effort and selected text before invoking a 
   validate({ ...body, paragraphs: ["研究原稿"], reference: "manuscript" });
   validate({ ...body, settings: { ...settings, idle: 0 } });
   validate({ ...body, settings: { ...settings, idle: 1.5 } });
-  const { timeout: _, idle: __, ...older } = settings;
+  validate({ ...body, settings: { ...settings, translation: fast } });
+  const { timeout: _, idle: __, translation: ___, ...older } = settings;
   assert.deepEqual(readSettings({ ...older, dialect: "UK" }), { ...settings, dialect: "UK" });
   assert.equal(readSettings({ ...settings, timeout: 0 }), null);
 });
@@ -183,6 +196,16 @@ test("each model lists only the effort levels and speed that it accepts", () => 
   );
   assert.equal(JSON.parse(promptFor(told).split("\n").pop()).author_instruction, "もっと簡潔に");
   assert.doesNotMatch(promptFor({ ...told, instruction: undefined }), /author_instruction/);
+  // New text is asked for at a marked position, with nothing selected; also in an empty pane.
+  const here = { ...body, operation: "insert", offset: 2, instruction: "結論を 1 文で書く" };
+  validate(here);
+  validate({ ...here, text: "", offset: 0 });
+  assert.match(promptFor(here), /Write new Japanese text.*marked ⟦⟧ in insert_at/);
+  assert.deepEqual(JSON.parse(promptFor(here).split("\n").pop()), {
+    manuscript: "研究原稿",
+    insert_at: "研究⟦⟧原稿",
+    author_instruction: "結論を 1 文で書く",
+  });
   // A further request names the candidates already shown.
   const again = promptFor({ ...body, operation: "word", selection: "研究", exclude: ["原稿"] });
   assert.match(again, /already_offered/);
@@ -219,6 +242,7 @@ test("forwards model, effort and speed in each CLI's syntax", () => {
   assert.deepEqual(JSON.parse(claude[claude.indexOf("--settings") + 1]), { fastMode: true });
 });
 
+const fast = { provider: "claude", model: "haiku", effort: "low", speed: "standard" };
 test("HTTP requests round trip through both CLI transports and reject foreign origins", async (t) => {
   const fixture = await mkdtemp(join(tmpdir(), "syncwrite-test-"));
   const envPath = process.env.PATH;
@@ -239,8 +263,9 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
         "const input = fs.readFileSync(0,'utf8');",
         "if (!input.includes('研究原稿')) process.exit(1);",
         "const data = JSON.parse(input.trim().split('\\n').pop());",
+        "const me = require('node:path').basename(process.argv[1]);",
         "const parts = (data.units ?? []).map((u) => '訳:' + u.text + '\\n\\n続き').slice(input.includes('段落不足') ? 1 : 0);",
-        "let output = JSON.stringify(data.units ? {paragraphs:parts} : input.includes('selected word') ? {options:[{label:'簡潔',text:'原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : 'manuscript'});",
+        "let output = JSON.stringify(data.units ? {paragraphs:parts} : input.includes('selected word') || data.insert_at ? {options:[{label:input.includes('担当') ? me : '簡潔',text:data.insert_at ? '生成文' : '原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : input.includes('担当') ? me : 'manuscript'});",
         "if (input.includes('前置き')) output = 'Here is the JSON.\\n\\x60\\x60\\x60json\\n' + output + '\\n\\x60\\x60\\x60';",
         "const i=process.argv.indexOf('--output-last-message');",
         "const write=()=>i<0 ? process.stdout.write(output) : fs.writeFileSync(process.argv[i+1],output);",
@@ -270,6 +295,10 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
     const word = { ...req, operation: "word", selection: "研究" };
     assert.equal((await (await send({ ...word, exclude: ["別の語"] })).json()).options.length, 1);
     assert.equal((await (await send({ ...word, exclude: ["原稿"] })).json()).code, "output");
+    const inserted = { ...req, operation: "insert", offset: 4, instruction: "結論を書く" };
+    assert.deepEqual(await (await send(inserted)).json(), {
+      options: [{ label: "簡潔", text: "生成文" }],
+    });
     const wrapped = await send({ ...req, text: "研究原稿 前置き" });
     assert.deepEqual(await wrapped.json(), { text: "manuscript" });
     const oversized = await send({ ...req, text: "研究原稿 長文" });
@@ -291,6 +320,16 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
   await assert.rejects(generate({ ...body, text: "研究原稿 低速" }, undefined, 300), {
     status: 504,
     message: /秒以内/,
+  });
+  // Translation goes to its own AI when one is set; rewrites stay with the main one.
+  const split = {
+    ...body,
+    text: "研究原稿 担当",
+    settings: { ...settings, provider: "codex", translation: { ...fast, model: "" } },
+  };
+  assert.deepEqual(await (await send(split)).json(), { text: "claude" });
+  assert.deepEqual(await (await send({ ...split, operation: "word", selection: "研究" })).json(), {
+    options: [{ label: "codex", text: "原稿" }],
   });
   assert.equal((await send(body, { origin: "https://elsewhere.example" })).status, 403);
   assert.equal((await send(body, { "X-SyncWrite": "" })).status, 403);

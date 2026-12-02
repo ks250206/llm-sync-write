@@ -14,6 +14,7 @@ type Props = {
   setInstruction: (text: string) => void;
   ask: (instruction: string) => void;
   asked: string;
+  hasSentence: boolean;
   hasWord: boolean;
   options: Option[];
   // "", "loading", or an error message, for the first candidates and for further ones.
@@ -28,7 +29,9 @@ type Props = {
 };
 // The rewrite menu that opens at a clicked sentence, and the candidates it leads to.
 export function AssistMenu(props: Props) {
-  const { spot, lang, mode, pick, hasWord, options, state, moreState, canMore } = props;
+  const { spot, lang, mode, pick, hasSentence, hasWord, options, state, moreState } = props;
+  const { canMore } = props;
+  const writes = mode === "generate";
   const { retry, more, apply, undo, close, instruction, setInstruction, ask, asked } = props;
   const menu = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -61,21 +64,32 @@ export function AssistMenu(props: Props) {
       >
         <button
           className="icon-button"
-          aria-label="直前の書き換えを元に戻す"
-          title="直前の書き換えを元に戻す"
+          aria-label="ひとつ前の状態に戻る"
+          title="ひとつ前の状態に戻る（翻訳は行いません）"
           disabled={!undo}
           onClick={() => undo?.()}
         >
           <Undo2 size={16} />
         </button>
-        <button aria-pressed={mode === "sentence"} onClick={() => pick("sentence")}>
+        <button
+          aria-pressed={mode === "sentence"}
+          disabled={!hasSentence}
+          onClick={() => pick("sentence")}
+        >
           一文の書き換え
         </button>
         <button aria-pressed={mode === "word"} disabled={!hasWord} onClick={() => pick("word")}>
           単語の書き換え
         </button>
-        <button aria-pressed={mode === "instruct"} onClick={() => pick("instruct")}>
+        <button
+          aria-pressed={mode === "instruct"}
+          disabled={!hasSentence}
+          onClick={() => pick("instruct")}
+        >
           指示して書き換え
+        </button>
+        <button aria-pressed={writes} onClick={() => pick("generate")}>
+          ここに文章を生成
         </button>
         <button className="icon-button" aria-label="閉じる" title="閉じる" onClick={close}>
           <X size={16} />
@@ -91,7 +105,7 @@ export function AssistMenu(props: Props) {
               : { left, top: spot.bottom + gap, maxHeight: Math.min(room, 420) }
           }
         >
-          {mode === "instruct" && (
+          {(mode === "instruct" || writes) && (
             <form
               className="instruct-form"
               onSubmit={(e) => {
@@ -103,8 +117,14 @@ export function AssistMenu(props: Props) {
                 autoFocus
                 rows={2}
                 maxLength={1000}
-                aria-label="書き換えの指示"
-                placeholder="例：もっと簡潔に／受動態にする／専門用語を減らす"
+                // One field per kind of request: each keeps its own text.
+                key={mode}
+                aria-label={writes ? "生成する文章の指示" : "書き換えの指示"}
+                placeholder={
+                  writes
+                    ? "例：この段落のまとめを 1 文で／次に実験方法の概要を書く"
+                    : "例：もっと簡潔に／受動態にする／専門用語を減らす"
+                }
                 value={instruction}
                 onChange={(e) => setInstruction(e.target.value)}
                 onKeyDown={(e) => {
@@ -120,12 +140,23 @@ export function AssistMenu(props: Props) {
                 disabled={!instruction.trim() || state === "loading"}
               >
                 <Sparkles size={15} />
-                {asked ? "もう一度書き換える" : "書き換える"}
+                {writes
+                  ? asked
+                    ? "もう一度生成する"
+                    : "生成する"
+                  : asked
+                    ? "もう一度書き換える"
+                    : "書き換える"}
               </button>
             </form>
           )}
           {options.map((o, i) => (
-            <button key={i} className="candidate" onClick={() => apply(o)} title="この候補を適用">
+            <button
+              key={i}
+              className="candidate"
+              onClick={() => apply(o)}
+              title={writes ? "この文章をカーソル位置に挿入" : "この候補を適用"}
+            >
               <span className="candidate-top">
                 <span className="candidate-label">{o.label}</span>
                 <ArrowRight size={15} />
