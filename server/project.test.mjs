@@ -6,6 +6,7 @@ import { defaults } from "../src/settings.ts";
 import {
   keepSnapshots,
   maxSnapshots,
+  mergeSnapshots,
   packProject,
   parseProject,
   project,
@@ -73,6 +74,13 @@ test("automatic snapshots never push out one the author saved", () => {
     list = keepSnapshots([snapshot(initialDraft, "版 " + i, true), ...list]);
   assert.equal(list.filter((s) => s.manual).length, maxSnapshots);
   assert.ok(!list.includes(saved));
+  // Two tabs' histories become one: each snapshot once, newest first.
+  const at = (minute, label, manual) => ({
+    ...snapshot(initialDraft, label, manual),
+    date: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(),
+  });
+  const [a, b, c] = [at(1, "編集前"), at(2, "別のタブの内容", true), at(3, "編集前")];
+  assert.deepEqual(mergeSnapshots([b, a], [c, a]), [c, b, a]);
   const old = project(initialDraft, defaults, [
     snapshot(initialDraft, "編集前"),
     snapshot(initialDraft, "投稿版"),

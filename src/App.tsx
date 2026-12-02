@@ -42,8 +42,11 @@ import { defaultStyle, type Settings } from "./settings";
 import {
   keepSnapshots,
   loadProject,
+  mergeSnapshots,
   project,
   projectKey,
+  readRevision,
+  revisionKey,
   snapshot,
   type Project,
   type Snapshot,
@@ -103,6 +106,7 @@ export default function App() {
   // has written since. An outdated tab stops saving: it would put its older manuscript over
   // the newer one.
   const stored = useRef<Partial<Project>>(initial);
+  const [revision] = useState(() => ({ current: readRevision() }));
   const [outdated, setOutdated] = useState(false);
   const [toast, setToast] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -117,7 +121,13 @@ export default function App() {
     ];
     return marking ? { ja: written("ja", ja), en: written("en", en) } : { ja: [], en: [] };
   }, [marking, mark, applied, dirty, ja, en]);
-  const translation = useRef<AbortController | null>(null);
+  // The translation under way: what it translates, to tell a repeated request from a new one.
+  type Run = Pick<Draft, "ja" | "en" | "base"> & {
+    controller: AbortController;
+    lang: Lang;
+    preferences: Settings;
+  };
+  const translation = useRef<Run | null>(null);
   const idle = useRef(0);
   // True until the first edit of a visit to a pane: that edit resets what is highlighted.
   const fresh = useRef(true);
@@ -136,19 +146,23 @@ export default function App() {
     const was = stored.current;
     if (outdated) return;
     if (was.draft === draft && was.settings === settings && was.snapshots === snapshots) return;
+    // Another tab saved, and its notice has not arrived yet.
+    if (readRevision() !== revision.current) return setOutdated(true);
     try {
       localStorage.setItem(projectKey, JSON.stringify(project(draft, settings, snapshots)));
+      revision.current = crypto.randomUUID();
+      localStorage.setItem(revisionKey, revision.current);
       stored.current = { draft, settings, snapshots };
       setSaveError(false);
     } catch {
       setSaveError(true);
     }
-  }, [draft, settings, snapshots, outdated]);
+  }, [draft, settings, snapshots, outdated, revision]);
   useEffect(() => {
     // Fires only for what other tabs write.
     const changed = (e: StorageEvent) => {
-      if (e.storageArea === localStorage && (e.key === projectKey || e.key === null))
-        setOutdated(true);
+      if (e.storageArea !== localStorage) return;
+      if (e.key === projectKey || e.key === revisionKey || e.key === null) setOutdated(true);
     };
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);
@@ -161,7 +175,7 @@ export default function App() {
   }, [toast]);
   useEffect(
     () => () => {
-      translation.current?.abort();
+      translation.current?.controller.abort();
       clearTimeout(idle.current);
     },
     [],
@@ -273,8 +287,12 @@ export default function App() {
     const entry = snapshot(current.current, label, manual);
     setSnapshots((prev) => keepSnapshots([entry, ...prev]));
   }
+  function cancel() {
+    translation.current?.controller.abort();
+    translation.current = null;
+  }
   function stopPending() {
-    translation.current?.abort();
+    cancel();
     setSyncing(false);
     setSyncError("");
     setSel(null);
@@ -300,31 +318,58 @@ export default function App() {
     setDialog(null);
     setToast(undo ? "読み込みを取り消しました" : "プロジェクトを読み込みました");
   }
+  // Two tabs hold different manuscripts. Whichever the author goes on with, the other one
+  // stays in the history, along with the snapshots of both tabs.
+  const differs = (a: Draft, b: Draft) => a.ja !== b.ja || a.en !== b.en;
   // Takes over what another tab saved, in place of this tab's older state.
   function reload() {
     const latest = loadProject();
+    const mine = current.current;
+    // Only work of this tab that was never saved is not in what the other tab built on.
+    const unsaved = stored.current.draft !== mine && differs(mine, latest.draft);
+    const kept = unsaved ? [snapshot(mine, "別タブの内容を読み込む前", true)] : [];
+    const merged = mergeSnapshots([...kept, ...snapshots], latest.snapshots);
+    const same =
+      merged.length === latest.snapshots.length &&
+      merged.every((s, i) => s.id === latest.snapshots[i].id);
     history.current = { past: [], future: [] };
     stopPending();
     clearTimeout(idle.current);
+    revision.current = readRevision();
     stored.current = latest;
     update(latest.draft);
     setSettings(latest.settings);
-    setSnapshots(latest.snapshots);
+    // Unchanged, the list is the stored one, and nothing is written back.
+    setSnapshots(same ? latest.snapshots : merged);
     setOutdated(false);
-    setToast("最新の内容を読み込みました");
+    setToast(
+      unsaved
+        ? "最新の内容を読み込みました。このタブの内容は「履歴」に残しています"
+        : "最新の内容を読み込みました",
+    );
   }
   // Or keeps this tab's state, and saves it over what the other tab wrote.
   function keepMine() {
+    const latest = loadProject();
+    const theirs = differs(latest.draft, current.current)
+      ? [snapshot(latest.draft, "別のタブの内容", true)]
+      : [];
+    setSnapshots(mergeSnapshots([...theirs, ...snapshots], latest.snapshots));
+    revision.current = readRevision();
     stored.current = {};
     setOutdated(false);
-    setToast("このタブの内容を保存しました");
+    setToast(
+      theirs.length
+        ? "このタブの内容を保存しました。別のタブの内容は「履歴」に残しています"
+        : "このタブの内容を保存しました",
+    );
   }
   // `written` marks what a candidate changed in `value`; typing passes none.
   function edit(lang: Lang, value: string, label?: string, written: Range[] = []) {
     if (label || !current.current.dirty.length) remember(label ?? "編集前");
     // A round of edits starts from text that is in sync: that is the step to come back to.
     if (!current.current.dirty.length) checkpoint();
-    translation.current?.abort();
+    cancel();
     setSyncing(false);
     setSyncError("");
     setSel(null);
@@ -352,11 +397,23 @@ export default function App() {
   // whole text when there is no earlier pair to build on.
   async function translate(d: Draft, lang: Lang, preferences: Settings, signal: AbortSignal) {
     const source = d[lang];
-    const sample = defaultStyle(preferences) ? sampleTranslation(lang, source) : undefined;
-    if (sample !== undefined || !source.trim()) return sample ?? "";
+    if (!source.trim()) return "";
+    // The bundled examples translate without the CLI, in the default style.
+    const sample = (text: string) =>
+      defaultStyle(preferences) ? sampleTranslation(lang, text) : undefined;
     const reference = d.base?.[opposite(lang)];
     const plan = d.base && planSync(d.base[lang], d.base[opposite(lang)], source, lang);
+    // What changed is found first: the examples, too, translate only that, and leave the
+    // author's own translation of everything else alone.
+    if (!plan) {
+      const whole = sample(source);
+      if (whole !== undefined) return whole;
+    }
     if (plan && !plan.jobs.length) return plan.merge([]);
+    if (plan) {
+      const known = plan.jobs.map((j) => sample(j.text));
+      if (known.every((text) => text !== undefined)) return plan.merge(known);
+    }
     if (plan && plan.jobs.length <= maxJobs && reference !== undefined) {
       try {
         const partial = {
@@ -377,11 +434,23 @@ export default function App() {
   }
   async function sync(lang: Lang, resolveConflict = false, preferences: Settings = settings) {
     const d = current.current;
-    if (resolveConflict && d.dirty.length > 1) remember("同期元の選択前");
     if (!d.dirty.includes(lang) || (d.dirty.length > 1 && !resolveConflict)) return;
-    translation.current?.abort();
+    // The same translation is already under way: leaving the pane right after a pause in
+    // typing asks for it a second time. Starting over would only make the author wait longer.
+    const running = translation.current;
+    if (
+      running?.lang === lang &&
+      running.preferences === preferences &&
+      running.ja === d.ja &&
+      running.en === d.en &&
+      running.base === d.base
+    )
+      return;
+    if (resolveConflict && d.dirty.length > 1) remember("同期元の選択前");
+    cancel();
     const controller = new AbortController();
-    translation.current = controller;
+    const run = { controller, lang, preferences, ja: d.ja, en: d.en, base: d.base };
+    translation.current = run;
     setSyncError("");
     setSyncing(true);
     try {
@@ -409,7 +478,10 @@ export default function App() {
       if (!controller.signal.aborted)
         setSyncError(err instanceof Error ? err.message : "同期に失敗しました。");
     } finally {
-      if (translation.current === controller) setSyncing(false);
+      if (translation.current === run) {
+        translation.current = null;
+        setSyncing(false);
+      }
     }
   }
   // Keep the facing paragraph in sight: when the paragraph at the caret, or at the top of
@@ -771,7 +843,7 @@ export default function App() {
           canTranslate={!!draft.ja.trim() && !draft.dirty.includes("en")}
           close={() => setDialog(null)}
           save={(s, regenerate) => {
-            translation.current?.abort();
+            cancel();
             setSyncing(false);
             setSettings(s);
             setDialog(null);

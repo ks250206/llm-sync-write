@@ -7,11 +7,26 @@ import { defaults, readSettings, type Settings } from "./settings.ts";
 export const maxSnapshots = 20;
 const maxBytes = 10 * 1024 * 1024;
 export const projectKey = "syncwrite.project.v1";
+// Changes with every save, so that a tab can tell whether another tab has saved since it
+// last read or wrote the project.
+export const revisionKey = projectKey + ".revision";
+export function readRevision() {
+  try {
+    return localStorage.getItem(revisionKey);
+  } catch {
+    return null;
+  }
+}
 export type Snapshot = { id: string; date: string; label: string; draft: Draft; manual?: true };
 // The newest snapshots of each kind, in their order. `list` is newest first.
 export function keepSnapshots(list: Snapshot[]): Snapshot[] {
   const seen = { saved: 0, recorded: 0 };
   return list.filter((s) => ++seen[s.manual ? "saved" : "recorded"] <= maxSnapshots);
+}
+// The snapshots of two tabs in one history, newest first, each once.
+export function mergeSnapshots(mine: Snapshot[], theirs: Snapshot[]): Snapshot[] {
+  const all = [...mine, ...theirs.filter((s) => !mine.some((kept) => kept.id === s.id))];
+  return keepSnapshots(all.sort((a, b) => Date.parse(b.date) - Date.parse(a.date)));
 }
 // Labels of the automatic snapshots. Projects stored before saved snapshots were marked hold
 // them without the mark: there, any other label is one the author saved.
