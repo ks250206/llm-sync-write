@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { initialDraft } from "../src/data.ts";
+import { paragraphs, planSync } from "../src/paragraphs.ts";
 import { defaults } from "../src/settings.ts";
 import {
   maxSnapshots,
@@ -17,7 +18,7 @@ test("gzip round trip preserves bilingual drafts, all checkpoints, and writing p
     snapshot({ ...initialDraft, en: "測定 " + i }, "測定結果 " + i),
   );
   const value = project(
-    { ...initialDraft, dirty: ["en"] },
+    { ...initialDraft, dirty: ["en"], base: { ja: initialDraft.ja, en: "Before the edit." } },
     { ...defaults, dialect: "UK", complexity: 4, instructions: "Use SI units." },
     checkpoints,
   );
@@ -32,6 +33,7 @@ test("rejects broken gzip, unsupported versions, malformed snapshots and style v
   for (const bad of [
     { version: 99 },
     { draft: { ja: "unpaired" } },
+    { draft: { ...initialDraft, base: { ja: "unpaired" } } },
     { snapshots: [{}] },
     { settings: { ...defaults, complexity: 9 } },
   ]) {
@@ -45,4 +47,30 @@ test("a stored project with one bad field keeps its manuscript and valid checkpo
   assert.throws(() => parseProject(stored));
   assert.deepEqual(recoverProject(stored), project(draft, defaults, [kept]));
   assert.deepEqual(recoverProject(null), project(initialDraft, defaults, []));
+});
+test("paragraph sync translates only what changed and keeps the other translations", () => {
+  assert.deepEqual(paragraphs("  一\n \n\n二\n続き \n"), ["一", "二\n続き"]);
+  const ja = "一\n\n二\n\n三\n\n四";
+  const en = "One\n\nTwo\n\nThree\n\nFour";
+  const translated = (plan) => plan.merge(plan.changed.map((p) => "<" + p + ">"));
+
+  const edited = planSync(ja, en, "一\n\n二改\n\n三\n\n四");
+  assert.deepEqual(edited.changed, ["二改"]);
+  assert.equal(translated(edited), "One\n\n<二改>\n\nThree\n\nFour");
+
+  // Two separate edits, an insertion and a removal keep every untouched paragraph.
+  const mixed = planSync(ja, en, "新\n\n一\n\n二改\n\n四改");
+  assert.deepEqual(mixed.changed, ["新", "二改", "四改"]);
+  assert.equal(translated(mixed), "<新>\n\nOne\n\n<二改>\n\n<四改>");
+  assert.equal(translated(planSync(ja, en, "四\n\n一\n\n二")), "<四>\n\nOne\n\nTwo");
+
+  // Nothing to translate when paragraphs were only removed or spacing changed.
+  const removed = planSync(ja, en, "一\n\n\n四\n");
+  assert.deepEqual(removed.changed, []);
+  assert.equal(removed.merge([]), "One\n\nFour");
+
+  // Fall back to a whole translation when the pair is not aligned or nothing can be reused.
+  assert.equal(planSync(ja, "One\n\nTwo", "一\n\n二改"), null);
+  assert.equal(planSync(ja, en, "全部\n\n書き直し"), null);
+  assert.equal(planSync("", "", "新しい原稿"), null);
 });

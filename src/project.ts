@@ -1,5 +1,5 @@
-import { initialDraft, type Draft } from "./data.ts";
-import { defaults, validSettings, type Settings } from "./settings.ts";
+import { initialDraft, type Draft, type Pair } from "./data.ts";
+import { defaults, readSettings, type Settings } from "./settings.ts";
 
 export const maxSnapshots = 20;
 const maxBytes = 10 * 1024 * 1024;
@@ -15,16 +15,23 @@ export type Project = {
 export function project(draft: Draft, settings: Settings, snapshots: Snapshot[]): Project {
   return { format: "syncwrite", version: 1, draft, settings, snapshots };
 }
-function validDraft(value: unknown): value is Draft {
+function validPair(value: unknown): value is Pair {
   if (!value || typeof value !== "object") return false;
+  const p = value as Partial<Pair>;
+  return (
+    typeof p.ja === "string" &&
+    p.ja.length <= 32000 &&
+    typeof p.en === "string" &&
+    p.en.length <= 32000
+  );
+}
+function validDraft(value: unknown): value is Draft {
+  if (!validPair(value)) return false;
   const d = value as Partial<Draft>;
   return (
     typeof d.title === "string" &&
     d.title.length <= 80 &&
-    typeof d.ja === "string" &&
-    d.ja.length <= 32000 &&
-    typeof d.en === "string" &&
-    d.en.length <= 32000 &&
+    (d.base === undefined || validPair(d.base)) &&
     Array.isArray(d.dirty) &&
     d.dirty.length <= 2 &&
     new Set(d.dirty).size === d.dirty.length &&
@@ -51,16 +58,17 @@ export function parseProject(value: unknown): Project {
   const p = value as Partial<Project>;
   if (p.format !== "syncwrite" || p.version !== 1)
     throw new Error("対応していないプロジェクト形式またはバージョンです。");
+  const settings = readSettings(p.settings);
   if (
     !validDraft(p.draft) ||
-    !validSettings(p.settings) ||
+    !settings ||
     !Array.isArray(p.snapshots) ||
     p.snapshots.length > maxSnapshots ||
     !p.snapshots.every(validSnapshot) ||
     new Set(p.snapshots.map((s) => s.id)).size !== p.snapshots.length
   )
     throw new Error("原稿、設定、または履歴のデータが正しくありません。");
-  return project(p.draft, p.settings, p.snapshots);
+  return project(p.draft, settings, p.snapshots);
 }
 // Keep every valid part of a stored project, so one bad field cannot discard the manuscript.
 export function recoverProject(value: unknown): Project {
@@ -70,7 +78,7 @@ export function recoverProject(value: unknown): Project {
     if (validSnapshot(s) && !snapshots.some((kept) => kept.id === s.id)) snapshots.push(s);
   return project(
     validDraft(p.draft) ? p.draft : initialDraft,
-    validSettings(p.settings) ? p.settings : defaults,
+    readSettings(p.settings) ?? defaults,
     snapshots.slice(0, maxSnapshots),
   );
 }
@@ -86,15 +94,8 @@ export function loadProject(): Project {
       }
     }
     const oldDraft = JSON.parse(localStorage.getItem("syncwrite.draft.v1") ?? "null");
-    const settings = {
-      ...defaults,
-      ...JSON.parse(localStorage.getItem("syncwrite.settings") ?? "{}"),
-    };
-    return project(
-      validDraft(oldDraft) ? oldDraft : initialDraft,
-      validSettings(settings) ? settings : defaults,
-      [],
-    );
+    const settings = readSettings(JSON.parse(localStorage.getItem("syncwrite.settings") ?? "{}"));
+    return project(validDraft(oldDraft) ? oldDraft : initialDraft, settings ?? defaults, []);
   } catch {
     return project(initialDraft, defaults, []);
   }

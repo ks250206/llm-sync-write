@@ -16,23 +16,48 @@ const complexityGuidance = [
   "Use a sophisticated academic register with nuanced vocabulary where justified. Avoid obscuring the meaning.",
 ];
 const MAX_TEXT = 32000;
+const MAX_PARAGRAPHS = 200;
 class RequestError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
+// The CLI answered, but not in the requested shape. The editor may fall back on this code.
+const unusable = () =>
+  new RequestError(502, "AI の応答を読み取れませんでした。再試行してください。", "output");
+const tooLong = () =>
+  new RequestError(
+    422,
+    "翻訳結果が 1 ペインの上限 32,000 文字を超えました。原稿を分割してください。",
+  );
 
 // Models sometimes wrap the JSON in a code fence or a sentence; take the outermost object.
 function parseAnswer(value) {
-  const start = value.indexOf("{");
-  const end = value.lastIndexOf("}");
-  if (start < 0 || end < start) throw new Error("invalid output");
-  return JSON.parse(value.slice(start, end + 1));
+  try {
+    return JSON.parse(value.slice(value.indexOf("{"), value.lastIndexOf("}") + 1));
+  } catch {
+    throw unusable();
+  }
 }
 
 export function validate(body) {
-  const { operation, lang, text, selection, settings } = body ?? {};
+  const { operation, lang, text, selection, settings, paragraphs, reference } = body ?? {};
+  // Optional paragraph-level translation: the changed paragraphs and the existing translation.
+  const partial = paragraphs !== undefined || reference !== undefined;
+  if (
+    partial &&
+    (operation !== "translate" ||
+      typeof text !== "string" ||
+      !Array.isArray(paragraphs) ||
+      !paragraphs.length ||
+      paragraphs.length > MAX_PARAGRAPHS ||
+      !paragraphs.every((p) => typeof p === "string" && p.trim() && text.includes(p)) ||
+      typeof reference !== "string" ||
+      reference.length > MAX_TEXT)
+  )
+    throw new RequestError(400, "翻訳する段落を確認してください。");
   if (
     !["translate", "sentence", "word"].includes(operation) ||
     !["ja", "en"].includes(lang) ||
@@ -94,18 +119,24 @@ export function cliArgs(settings, outputFile) {
   ];
 }
 
-export function promptFor({ operation, lang, text, selection, settings }) {
+export function promptFor({ operation, lang, text, selection, settings, paragraphs, reference }) {
   const language = lang === "ja" ? "Japanese" : "English";
+  const other = lang === "ja" ? "English" : "Japanese";
   const task =
-    operation === "translate"
-      ? "Translate the whole manuscript into " +
-        (lang === "ja" ? "English" : "Japanese") +
-        '. Return {"text":"translation"}.'
-      : "Suggest three distinct " +
+    operation !== "translate"
+      ? "Suggest three distinct " +
         language +
         " alternatives for the selected " +
         (operation === "word" ? "word or phrase" : "sentence") +
-        ' in context. Each replacement must fit in place verbatim. Use short Japanese labels describing the difference. Return {"options":[{"label":"...","text":"..."}]}.';
+        ' in context. Each replacement must fit in place verbatim. Use short Japanese labels describing the difference. Return {"options":[{"label":"...","text":"..."}]}.'
+      : paragraphs
+        ? "Translate only the listed paragraphs of the manuscript into " +
+          other +
+          ". The rest of the manuscript and its existing translation are context. Match the terminology and style of the existing translation. Where a listed paragraph revises one that is already translated, keep the existing wording for the sentences that did not change. Return " +
+          '{"paragraphs":["..."]} with exactly ' +
+          paragraphs.length +
+          " items, one per listed paragraph, in the same order. Each item is one paragraph without blank lines."
+        : "Translate the whole manuscript into " + other + '. Return {"text":"translation"}.';
   return [
     instructions,
     settings.dialect === "UK"
@@ -115,7 +146,11 @@ export function promptFor({ operation, lang, text, selection, settings }) {
     "Author preferences (subject to accuracy, plain text, and the response schema): " +
       JSON.stringify(settings.instructions),
     task,
-    JSON.stringify({ manuscript: text, selected: selection }),
+    JSON.stringify(
+      paragraphs
+        ? { manuscript: text, existing_translation: reference, paragraphs }
+        : { manuscript: text, selected: selection },
+    ),
   ].join("\n");
 }
 
@@ -167,7 +202,8 @@ function invoke(command, args, cwd, input, signal) {
   });
 }
 
-export async function generate(body, signal) {
+export async function generate(body, signal, timeoutMs = body.settings.timeout * 1000) {
+  const deadline = AbortSignal.timeout(timeoutMs);
   const cwd = await mkdtemp(join(tmpdir(), "syncwrite-"));
   try {
     const output = join(cwd, "answer.json");
@@ -176,17 +212,24 @@ export async function generate(body, signal) {
       cliArgs(body.settings, output),
       cwd,
       promptFor(body),
-      signal,
+      signal ? AbortSignal.any([signal, deadline]) : deadline,
     );
     const value = body.settings.provider === "codex" ? await readFile(output, "utf8") : raw;
     const result = parseAnswer(value);
+    if (body.paragraphs) {
+      const list = result?.paragraphs;
+      if (!Array.isArray(list) || list.length !== body.paragraphs.length) throw unusable();
+      // One paragraph each: a blank line inside would shift every later paragraph.
+      const paragraphs = list.map((p) =>
+        typeof p === "string" ? plainText(p).replace(/\n\s*\n/g, "\n") : "",
+      );
+      if (paragraphs.some((p) => !p)) throw unusable();
+      if (paragraphs.join("\n\n").length > MAX_TEXT) throw tooLong();
+      return { paragraphs };
+    }
     if (body.operation === "translate" && typeof result?.text === "string") {
       const text = plainText(result.text);
-      if (text.length > MAX_TEXT)
-        throw new RequestError(
-          422,
-          "翻訳結果が 1 ペインの上限 32,000 文字を超えました。原稿を分割してください。",
-        );
+      if (text.length > MAX_TEXT) throw tooLong();
       if (text) return { text };
     }
     if (body.operation !== "translate" && Array.isArray(result?.options)) {
@@ -197,24 +240,24 @@ export async function generate(body, signal) {
         .filter((o) => o.text && o.text.length <= MAX_TEXT && o.label);
       if (options.length) return { options };
     }
-    throw new Error("invalid output");
+    throw unusable();
+  } catch (error) {
+    if (deadline.aborted)
+      throw new RequestError(
+        504,
+        "AI の応答が " +
+          Math.round(timeoutMs / 1000) +
+          " 秒以内に完了しませんでした。「AI 設定」→「モデル・速度」で待ち時間を延ばすか、推論レベルを下げて再試行してください。",
+      );
+    throw error;
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
 }
 
-export const writingApi = createWritingApi();
-export function createWritingApi({ timeoutMs = 120000 } = {}) {
-  return (req, res, next) => handle(req, res, next, timeoutMs);
-}
-async function handle(req, res, next, timeoutMs) {
+export async function writingApi(req, res, next) {
   if (req.url?.split("?")[0] !== "/api/write") return next();
   const controller = new AbortController();
-  let timedOut = false;
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
   res.on("close", () => controller.abort());
   try {
     if (req.method !== "POST") throw new RequestError(405, "POST が必要です。");
@@ -238,7 +281,7 @@ async function handle(req, res, next, timeoutMs) {
     let bytes = 0;
     for await (const chunk of req) {
       bytes += chunk.length;
-      if (bytes > 420000) throw new RequestError(413, "原稿が長すぎます。");
+      if (bytes > 640000) throw new RequestError(413, "原稿が長すぎます。");
       chunks.push(chunk);
     }
     let body;
@@ -252,24 +295,16 @@ async function handle(req, res, next, timeoutMs) {
     res
       .writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" })
       .end(JSON.stringify(answer));
-  } catch (caught) {
-    const error = timedOut
-      ? new RequestError(
-          504,
-          "AI の応答が " +
-            Math.round(timeoutMs / 1000) +
-            " 秒以内に完了しませんでした。原稿を分割するか、推論レベルを下げて再試行してください。",
-        )
-      : caught;
+  } catch (error) {
     if (!res.destroyed)
-      res.writeHead(error.status ?? 502, { "Content-Type": "application/json" }).end(
-        JSON.stringify({
-          error: error.status
-            ? error.message
-            : "AI の応答を読み取れませんでした。再試行してください。",
-        }),
-      );
-  } finally {
-    clearTimeout(timeout);
+      res
+        .writeHead(error.status ?? 502, { "Content-Type": "application/json" })
+        .end(
+          JSON.stringify(
+            error.status
+              ? { error: error.message, code: error.code }
+              : { error: "AI リクエストを処理できませんでした。再試行してください。" },
+          ),
+        );
   }
 }

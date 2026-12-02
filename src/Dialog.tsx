@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Cpu, X, Zap, Gauge, Info, Terminal } from "lucide-react";
-import { type Settings, efforts, levels, validModel } from "./settings";
+import { type Settings, efforts, levels, timeoutRange, validModel, validTimeout } from "./settings";
 
 export function Dialog({
   title,
@@ -55,13 +55,14 @@ export function Preferences({
   const claude = s.provider === "claude";
   const model = s.model.trim();
   const modelError = checked && !validModel(model);
+  const timeoutError = checked && !validTimeout(s.timeout);
   return (
     <Dialog title="AI 設定" close={close}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          // The model field is unmounted on the other tab, so validate here, not in the browser.
-          if (!validModel(model)) {
+          // These fields are unmounted on the other tab, so validate here, not in the browser.
+          if (!validModel(model) || !validTimeout(s.timeout)) {
             setChecked(true);
             setTab("model");
             return;
@@ -219,6 +220,29 @@ export function Preferences({
                 ))}
               </div>
             </fieldset>
+            <label>
+              応答の待ち時間（秒）
+              <input
+                type="number"
+                inputMode="numeric"
+                min={timeoutRange.min}
+                max={timeoutRange.max}
+                step={1}
+                value={s.timeout || ""}
+                aria-invalid={timeoutError}
+                onChange={(e) => set({ ...s, timeout: Number(e.target.value) })}
+              />
+            </label>
+            {timeoutError ? (
+              <p role="alert" className="file-error">
+                待ち時間は {timeoutRange.min}〜{timeoutRange.max.toLocaleString()}{" "}
+                秒の整数で入力してください。
+              </p>
+            ) : (
+              <p className="field-note">
+                1 回の翻訳・提案を待つ上限です。長い原稿や高い推論レベルでは延ばしてください。
+              </p>
+            )}
             <p className="field-note">
               <Info size={15} />{" "}
               {s.speed === "fast"
