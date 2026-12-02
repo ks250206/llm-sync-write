@@ -218,6 +218,17 @@ test("cleans model output while preserving scientific notation, ratios and parag
     "H2O at 10^-3 mol L^-1.\n\n面積は 2 m^2。",
   );
   assert.equal(plainText("> 5 mg\n- 2 mV\nx**2 + y**2"), "> 5 mg\n- 2 mV\nx**2 + y**2");
+  // A sign that starts a line is not a list marker.
+  for (const kept of [
+    "F = U\n- T S",
+    "y = a\n+ b\n- c",
+    "- x + y = 0",
+    "> LOD in all samples",
+    "c\n> x holds",
+    "* Corresponding author",
+  ])
+    assert.equal(plainText(kept), kept);
+  assert.equal(plainText("10<sup>−3</sup> Pa, Co<sup>3+</sup>"), "10^−3 Pa, Co^3+");
   assert.equal(
     plainText("## Result\n_Both_ use x_i * y_i and [12]."),
     "Result\nBoth use x_i * y_i and [12].",

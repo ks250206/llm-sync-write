@@ -14,13 +14,13 @@ export function plainText(value) {
         /[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+/gu,
         (run, offset, input) => (input[offset - 1] === "^" ? "" : "^") + mapRun(run, superscript),
       )
-      .replace(/<sup>([-+0-9]+)<\/sup>/gi, "^$1")
-      .replace(/<sub>([-+0-9]+)<\/sub>/gi, "$1")
+      .replace(/<sup>([-+−0-9]+)<\/sup>/gi, "^$1")
+      .replace(/<sub>([-+−0-9]+)<\/sub>/gi, "$1")
       .replace(/<\/?(?:strong|em|b|i)>/gi, "")
       .replace(/[₀₁₂₃₄₅₆₇₈₉₊₋]+/gu, (run) => mapRun(run, subscript))
       .replace(/^\s*\x60\x60\x60(?:\w+)?[ \t]*\n?|^\s*\x60\x60\x60[ \t]*$/gm, "")
       .replace(/^[ ]{0,3}#{1,6} +/gm, "")
-      .replace(/^(?:[-*+] |>{1,3} )(?=\p{L})/gmu, "")
+      // A leading "- ", "+ " or "> " stays: in a formula it is a sign, not a list marker.
       .replace(/(?<!\w)(\*\*|~~|__)(?=\S)([\s\S]+?)\1(?!\w)/g, "$2")
       // A star after ^ or before closing punctuation is content: $a^*$ and footnote marks (*) stay.
       .replace(/(?<![\w*^\\])\*(?=[^\s*)\]}$.,;:])([^*\n]+?)(?<![\s^\\(])\*(?![\w*])/g, "$1")

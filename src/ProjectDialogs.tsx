@@ -56,37 +56,50 @@ export function HistoryDialog({
           </button>
         </form>
         <p className="field-note">
-          編集前や候補の適用前にも日英の原稿を記録します。最新 {maxSnapshots} 件を保持します。
+          ここで保存したものは、最新 {maxSnapshots}{" "}
+          件を保持します。編集前や候補の適用前にも原稿を自動で記録し、こちらも最新 {maxSnapshots}{" "}
+          件を保持します。自動の記録が増えても、保存したものは消えません。
         </p>
-        <div className="history-list">
-          {items.length === 0 ? (
-            <p className="field-note">
-              <History size={15} />
-              保存された履歴はまだありません。
-            </p>
-          ) : (
-            items.map((s) => (
-              <details key={s.id}>
-                <summary>
-                  <b>{s.label}</b>
-                  <time dateTime={s.date}>{new Date(s.date).toLocaleString("ja-JP")}</time>
-                </summary>
-                <div className="history-detail">
-                  <strong>{s.draft.title}</strong>
-                  {(["ja", "en"] as const).map((l) => (
-                    <p key={l} lang={l}>
-                      {s.draft[l] || "（空欄）"}
-                    </p>
-                  ))}
-                  <button className="outline-button" onClick={() => restore(s)}>
-                    <RotateCcw size={14} />
-                    この状態に戻す
-                  </button>
-                </div>
-              </details>
-            ))
-          )}
-        </div>
+        {items.length === 0 && (
+          <p className="field-note">
+            <History size={15} />
+            保存された履歴はまだありません。
+          </p>
+        )}
+        {/* What the author saved comes first: the automatic records would bury it. */}
+        {(
+          [
+            ["保存したもの", items.filter((s) => s.manual)],
+            ["自動の記録", items.filter((s) => !s.manual)],
+          ] as const
+        ).map(
+          ([heading, group]) =>
+            group.length > 0 && (
+              <section key={heading} className="history-list" aria-label={heading}>
+                <h3>{heading}</h3>
+                {group.map((s) => (
+                  <details key={s.id}>
+                    <summary>
+                      <b>{s.label}</b>
+                      <time dateTime={s.date}>{new Date(s.date).toLocaleString("ja-JP")}</time>
+                    </summary>
+                    <div className="history-detail">
+                      <strong>{s.draft.title}</strong>
+                      {(["ja", "en"] as const).map((l) => (
+                        <p key={l} lang={l}>
+                          {s.draft[l] || "（空欄）"}
+                        </p>
+                      ))}
+                      <button className="outline-button" onClick={() => restore(s)}>
+                        <RotateCcw size={14} />
+                        この状態に戻す
+                      </button>
+                    </div>
+                  </details>
+                ))}
+              </section>
+            ),
+        )}
       </div>
     </Dialog>
   );

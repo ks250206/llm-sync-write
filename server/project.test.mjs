@@ -4,7 +4,9 @@ import { initialDraft, locate } from "../src/data.ts";
 import { carryRanges, changedRanges, paragraphs, planSync } from "../src/paragraphs.ts";
 import { defaults } from "../src/settings.ts";
 import {
+  keepSnapshots,
   maxSnapshots,
+  mergeSnapshots,
   packProject,
   parseProject,
   project,
@@ -14,8 +16,11 @@ import {
 } from "../src/project.ts";
 
 test("gzip round trip preserves bilingual drafts, all checkpoints, and writing preferences", async () => {
-  const checkpoints = Array.from({ length: maxSnapshots }, (_, i) =>
-    snapshot({ ...initialDraft, en: "測定 " + i }, "測定結果 " + i),
+  // As many snapshots as history holds: the saved ones and the automatic ones.
+  const checkpoints = Array.from({ length: maxSnapshots * 2 }, (_, i) =>
+    i % 2
+      ? snapshot({ ...initialDraft, en: "測定 " + i }, "編集前")
+      : snapshot({ ...initialDraft, en: "測定 " + i }, "測定結果 " + i, true),
   );
   const value = project(
     {
@@ -53,8 +58,37 @@ test("a stored project with one bad field keeps its manuscript and valid checkpo
   const kept = snapshot(draft, "手動保存");
   const stored = project(draft, { ...defaults, model: "my model" }, [kept, kept, { id: "x" }]);
   assert.throws(() => parseProject(stored));
-  assert.deepEqual(recoverProject(stored), project(draft, defaults, [kept]));
+  // Stored before saved snapshots were marked: a label of the author's own marks one.
+  assert.deepEqual(recoverProject(stored), project(draft, defaults, [{ ...kept, manual: true }]));
   assert.deepEqual(recoverProject(null), project(initialDraft, defaults, []));
+});
+test("automatic snapshots never push out one the author saved", () => {
+  const saved = snapshot(initialDraft, "投稿版", true);
+  let list = [saved];
+  for (let i = 0; i < maxSnapshots * 3; i++)
+    list = keepSnapshots([snapshot(initialDraft, "編集前"), ...list]);
+  assert.equal(list.length, maxSnapshots + 1);
+  assert.equal(list.at(-1), saved);
+  // Saved ones have their own limit, and the oldest of them goes first.
+  for (let i = 0; i < maxSnapshots; i++)
+    list = keepSnapshots([snapshot(initialDraft, "版 " + i, true), ...list]);
+  assert.equal(list.filter((s) => s.manual).length, maxSnapshots);
+  assert.ok(!list.includes(saved));
+  // Two tabs' histories become one: each snapshot once, newest first.
+  const at = (minute, label, manual) => ({
+    ...snapshot(initialDraft, label, manual),
+    date: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(),
+  });
+  const [a, b, c] = [at(1, "編集前"), at(2, "別のタブの内容", true), at(3, "編集前")];
+  assert.deepEqual(mergeSnapshots([b, a], [c, a]), [c, b, a]);
+  const old = project(initialDraft, defaults, [
+    snapshot(initialDraft, "編集前"),
+    snapshot(initialDraft, "投稿版"),
+  ]);
+  assert.deepEqual(
+    parseProject(old).snapshots.map((s) => s.manual),
+    [undefined, true],
+  );
 });
 test("sync translates only what changed and keeps every other translation to the letter", () => {
   assert.deepEqual(paragraphs("  一\n \n\n二\n続き \n"), ["一", "二\n続き"]);
@@ -132,11 +166,62 @@ test("inside a changed paragraph, only the changed sentences are translated agai
   );
   assert.equal(translated(lines), "One.\nTwo. <二改。>\nThree.");
 
-  // Sentence counts differ between the languages: the paragraph is revised as a whole.
+  // Two sentences that the translation merged into one are revised together.
   const uneven = planSync("一。二。", "One and two.", "一。二改。", "ja");
   assert.deepEqual(uneven.jobs, [
     { text: "一。二改。", before: "一。二。", translation: "One and two." },
   ]);
+
+  // The translation merged the first two sentences and split the fourth: sentences are
+  // matched in groups, and only the group that changed is sent.
+  const merged =
+    "試料はパルスレーザー堆積法で作製した。基板温度は500 °Cとした。膜厚は約80 nmである。測定はSPring-8で行ったが、信号は弱く、積算に長い時間を要した。結果を図に示す。";
+  const mergedEn =
+    "The samples were prepared by pulsed laser deposition at a substrate temperature of 500 °C. The film thickness was about 80 nm. The measurements were performed at SPring-8. The signal was weak and required long accumulation times. The results are shown in the figure.";
+  const inserted = planSync(
+    merged,
+    mergedEn,
+    merged.replace("測定は", "新しい文を加えた。測定は"),
+    "ja",
+  );
+  assert.deepEqual(inserted.jobs, [{ text: "新しい文を加えた。" }]);
+  assert.equal(
+    translated(inserted),
+    mergedEn.replace("The measurements", "<新しい文を加えた。> The measurements"),
+  );
+  const within = planSync(merged, mergedEn, merged.replace("基板温度は", "追加。基板温度は"), "ja");
+  assert.deepEqual(within.jobs, [
+    {
+      text: "試料はパルスレーザー堆積法で作製した。追加。基板温度は500 °Cとした。",
+      before: "試料はパルスレーザー堆積法で作製した。基板温度は500 °Cとした。",
+      translation:
+        "The samples were prepared by pulsed laser deposition at a substrate temperature of 500 °C.",
+    },
+  ]);
+  const split = planSync(merged, mergedEn, merged.replace("信号は弱く", "信号は微弱で"), "ja");
+  assert.deepEqual(
+    split.jobs.map((j) => j.translation),
+    [
+      "The measurements were performed at SPring-8. The signal was weak and required long accumulation times.",
+    ],
+  );
+  // English to Japanese: the changed group replaces both sentences it was translated as.
+  const reverse = planSync(mergedEn, merged, mergedEn.replace("500 °C", "600 °C"), "en");
+  assert.deepEqual(
+    reverse.jobs.map((j) => j.translation),
+    ["試料はパルスレーザー堆積法で作製した。基板温度は500 °Cとした。"],
+  );
+  assert.equal(
+    translated(reverse),
+    merged.replace(
+      /^.*?とした。/,
+      "<" + mergedEn.replace("500", "600").split(". The film")[0] + ".>",
+    ),
+  );
+  assert.equal(
+    translated(planSync(merged, mergedEn, merged.replace("膜厚は約80 nmである。", ""), "ja")),
+    mergedEn.replace("The film thickness was about 80 nm. ", ""),
+  );
 
   // Text unrelated to what stood there is translated afresh, not as a revision.
   assert.deepEqual(planSync(ja, en, "全く別の話題について書き直した文章である。", "ja").jobs, [

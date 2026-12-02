@@ -389,7 +389,7 @@ export async function generate(body, signal, timeoutMs = body.settings.timeout *
         504,
         "AI の応答が " +
           Math.round(timeoutMs / 1000) +
-          " 秒以内に完了しませんでした。「AI 設定」→「モデル・速度」で待ち時間を延ばすか、推論レベルを下げて再試行してください。",
+          " 秒以内に完了しませんでした。「AI 設定」→「翻訳の AI」で待ち時間を延ばすか、推論レベルを下げて再試行してください。",
       );
     throw error;
   } finally {
