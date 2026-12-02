@@ -50,8 +50,8 @@ function pieces(text: string, { target, near, words, changes }: Marks) {
   });
 }
 const spans = (s: Selection | null): [Range[], Range[]] =>
-  // A dragged range is one stretch, with no word to single out.
-  s ? [[[s.start, s.end]], s.prefers ? [] : [[s.wordStart, s.wordEnd]]] : [[], []];
+  // A long selected range is one stretch, with no word to single out.
+  s ? [[[s.start, s.end]], s.prefers === "sentence" ? [] : [[s.wordStart, s.wordEnd]]] : [[], []];
 
 type Props = {
   lang: Lang;

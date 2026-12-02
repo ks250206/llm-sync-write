@@ -325,7 +325,10 @@ export default function App() {
     const pane = panes.current[lang];
     setSel(target);
     setMode(null);
-    setSpot(target && pane ? pane.spot(target.prefers ? target.start : anchor, target.end) : null);
+    // The menu opens at the click, or at the start of a selected range.
+    const from = target?.prefers ? target.wordStart : anchor;
+    const upTo = target?.prefers === "word" ? target.wordEnd : (target?.end ?? anchor);
+    setSpot(target && pane ? pane.spot(from, upTo) : null);
   }
   function closeMenu() {
     setSel(null);

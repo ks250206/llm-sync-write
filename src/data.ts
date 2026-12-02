@@ -125,8 +125,9 @@ export function sampleTranslation(lang: Lang, text: string) {
   }
   return parts.join("");
 }
-// A range the author dragged serves both modes as it is, and `prefers` names the mode that
-// fits its length. A click selects the sentence and the word around it.
+// A click selects the sentence and the word around it. `prefers` marks a range the author
+// selected: "word" for words inside a sentence, which stays the sentence to rewrite, and
+// "sentence" for a longer range, which is then rewritten as it is by either choice.
 export type Selection = {
   lang: Lang;
   start: number;
@@ -144,24 +145,33 @@ export function locate(text: string, lang: Lang, anchor: number, end: number): S
   if (!text.trim()) return null;
   const pos = Math.min(anchor, text.length - 1);
   const sentence = sentenceAt(text, lang, pos);
+  const words = new Intl.Segmenter(lang, { granularity: "word" }).segment(text);
   if (end > anchor) {
-    // A dragged range, without the blanks at its edges.
+    // A selected range, without the blanks at its edges.
     const picked = text.slice(anchor, end);
     const start = anchor + picked.length - picked.trimStart().length;
     const stop = start + picked.trim().length;
     if (stop === start) return null;
-    const long = !sentence || (stop - start) * 2 >= sentence[1] - sentence[0];
-    return {
-      lang,
-      start,
-      end: stop,
-      wordStart: start,
-      wordEnd: stop,
-      prefers: long ? "sentence" : "word",
-    };
+    // A double-click or a short drag picks words inside a sentence: the sentence rewrite
+    // still means the whole sentence. Only a range as long as a sentence, or reaching out
+    // of one, replaces the detected sentence.
+    const inside = sentence && start >= sentence[0] && stop <= sentence[1];
+    if (inside && (stop - start) * 2 < sentence[1] - sentence[0]) {
+      const last = words.containing(stop - 1);
+      return {
+        lang,
+        start: sentence[0],
+        end: sentence[1],
+        // Whole words, also when the drag began or ended inside one.
+        wordStart: words.containing(start)?.index ?? start,
+        wordEnd: last ? last.index + last.segment.length : stop,
+        prefers: "word",
+      };
+    }
+    return { lang, start, end: stop, wordStart: start, wordEnd: stop, prefers: "sentence" };
   }
   if (!sentence) return null;
-  const word = new Intl.Segmenter(lang, { granularity: "word" }).segment(text).containing(pos);
+  const word = words.containing(pos);
   const wordStart = word?.index ?? pos;
   return {
     lang,

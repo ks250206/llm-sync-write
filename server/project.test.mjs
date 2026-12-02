@@ -185,13 +185,29 @@ test("a sentence is not cut at an abbreviation, and a dragged range is used as i
   assert.equal(sentence(ja, "ja", 3), "本研究では手法を提案する（Fig. 1 参照）。");
   assert.equal(sentence("第一段落 Fig.\n\n第二段落。", "ja", 1), "第一段落 Fig.");
 
-  // Dragging most of a sentence keeps sentence mode; a short stretch asks for word candidates.
+  // Selecting most of a sentence, or across sentences, makes that range the one to rewrite.
   const whole = locate(en, "en", 0, en.indexOf("As shown"));
   assert.deepEqual(
     [en.slice(whole.start, whole.end), whole.prefers],
     ["A cell was developed (Fig. 1).", "sentence"],
   );
-  const part = locate(en, "en", 2, 6);
-  assert.deepEqual([en.slice(part.wordStart, part.wordEnd), part.prefers], ["cell", "word"]);
+  const across = locate(en, "en", en.indexOf("(Fig"), en.indexOf("Smith"));
+  assert.deepEqual(
+    [en.slice(across.start, across.end), across.prefers],
+    ["(Fig. 1). As shown by", "sentence"],
+  );
+  // A double-clicked word or a short drag leaves the sentence as it was detected, and the
+  // word rewrite covers whole words.
+  for (const [from, to, words] of [
+    [2, 6, "cell"],
+    [3, 5, "cell"],
+    [3, 9, "cell was"],
+  ]) {
+    const part = locate(en, "en", from, to);
+    assert.deepEqual(
+      [en.slice(part.start, part.end), en.slice(part.wordStart, part.wordEnd), part.prefers],
+      ["A cell was developed (Fig. 1).", words, "word"],
+    );
+  }
   assert.equal(locate(en, "en", 1, 2), null);
 });
