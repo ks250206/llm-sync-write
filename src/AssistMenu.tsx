@@ -61,8 +61,8 @@ export function AssistMenu(props: Props) {
       >
         <button
           className="icon-button"
-          aria-label="直前の書き換えを元に戻す"
-          title="直前の書き換えを元に戻す"
+          aria-label="ひとつ前の状態に戻る"
+          title="ひとつ前の状態に戻る（翻訳は行いません）"
           disabled={!undo}
           onClick={() => undo?.()}
         >

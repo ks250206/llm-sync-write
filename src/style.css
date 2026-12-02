@@ -152,6 +152,13 @@ p {
   border: 1px solid #cfd6e3;
   color: #36445c;
 }
+.outline-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.step-button {
+  padding-inline: 9px;
+}
 .outline-button[aria-pressed="true"] {
   background: #e9f5f1;
   border-color: #9fd0c2;

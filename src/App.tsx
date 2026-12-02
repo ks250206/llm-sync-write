@@ -13,8 +13,10 @@ import {
   FileText,
   LoaderCircle,
   Pencil,
+  Redo2,
   RefreshCw,
   Settings2,
+  Undo2,
   Sparkles,
   Zap,
 } from "lucide-react";
@@ -70,8 +72,11 @@ export default function App() {
   const [asked, setAsked] = useState("");
   // The sentence and word under the pointer.
   const [hover, setHover] = useState<Selection | null>(null);
-  // The draft before the last applied candidate, and the text that candidate produced.
-  const [applied, setApplied] = useState<{ before: Draft; lang: Lang; text: string } | null>(null);
+  // Earlier and later states of both panes, for back and forward. A step is one round of
+  // edits with its translation, so going back or forward lands on text that is already in
+  // sync and needs no translating.
+  const history = useRef<{ past: Draft[]; future: Draft[] }>({ past: [], future: [] });
+  const [, redraw] = useState(0);
   const [options, setOptions] = useState<Option[]>([]);
   const [assistState, setAssistState] = useState("");
   const [attempt, retryAssist] = useState(0);
@@ -187,6 +192,27 @@ export default function App() {
     current.current = next;
     setDraft(next);
   }
+  // Keeps the present state as a step to come back to. New work ends what could be redone.
+  function checkpoint() {
+    history.current = { past: [...history.current.past, current.current].slice(-100), future: [] };
+    redraw((n) => n + 1);
+  }
+  // Back (-1) or forward (1) one step, without starting a translation.
+  function travel(direction: -1 | 1) {
+    const { past, future } = history.current;
+    const [from, to] = direction < 0 ? [past, future] : [future, past];
+    const target = from.at(-1);
+    if (!target) return;
+    stopPending();
+    clearTimeout(idle.current);
+    const [left, joined] = [from.slice(0, -1), [...to, current.current]];
+    history.current =
+      direction < 0 ? { past: left, future: joined } : { past: joined, future: left };
+    // The manuscript's name is not part of the steps.
+    update({ ...target, title: current.current.title });
+    redraw((n) => n + 1);
+    setToast(direction < 0 ? "ひとつ前の状態に戻しました" : "ひとつ先の状態に進めました");
+  }
   function remember(label: string) {
     const entry = snapshot(current.current, label);
     setSnapshots((prev) => [entry, ...prev].slice(0, maxSnapshots));
@@ -201,6 +227,7 @@ export default function App() {
   }
   function restore(item: Snapshot) {
     remember("復元前");
+    checkpoint();
     stopPending();
     update(item.draft);
     setDialog(null);
@@ -208,6 +235,8 @@ export default function App() {
   }
   function openProject(p: Project, undo = false) {
     setBeforeImport(undo ? null : project(current.current, settings, snapshots));
+    // Another project: its steps would mix two manuscripts.
+    history.current = { past: [], future: [] };
     stopPending();
     update(p.draft);
     setSettings(p.settings);
@@ -215,8 +244,10 @@ export default function App() {
     setDialog(null);
     setToast(undo ? "読み込みを取り消しました" : "プロジェクトを読み込みました");
   }
-  function edit(lang: Lang, value: string, checkpoint?: string) {
-    if (checkpoint || !current.current.dirty.length) remember(checkpoint ?? "編集前");
+  function edit(lang: Lang, value: string, label?: string) {
+    if (label || !current.current.dirty.length) remember(label ?? "編集前");
+    // A round of edits starts from text that is in sync: that is the step to come back to.
+    if (!current.current.dirty.length) checkpoint();
     translation.current?.abort();
     setSyncing(false);
     setSyncError("");
@@ -409,18 +440,9 @@ export default function App() {
       setToast("候補を適用すると 32,000 文字を超えます。");
       return;
     }
-    setApplied({ before: current.current, lang: sel.lang, text: replaced });
     edit(sel.lang, replaced, "候補の適用前");
     void sync(sel.lang);
     setToast("候補を原稿に反映しました");
-  }
-  // Puts both panes back as they were before the last applied candidate.
-  function undoApply() {
-    if (!applied) return;
-    stopPending();
-    update(applied.before);
-    setApplied(null);
-    setToast("書き換えを元に戻しました");
   }
   const conflict = draft.dirty.length > 1;
   const status = syncing
@@ -507,6 +529,24 @@ export default function App() {
                 {syncing ? <LoaderCircle size={13} className="spin" /> : <span />}
                 {status}
               </button>
+              {([-1, 1] as const).map((direction) => (
+                <button
+                  key={direction}
+                  className="outline-button step-button"
+                  aria-label={direction < 0 ? "戻る" : "進む"}
+                  title={
+                    direction < 0
+                      ? "ひとつ前の状態に戻る（翻訳は行いません）"
+                      : "ひとつ先の状態に進む（翻訳は行いません）"
+                  }
+                  disabled={!history.current[direction < 0 ? "past" : "future"].length}
+                  // Keep the focus in the manuscript: losing it would start a sync.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => travel(direction)}
+                >
+                  {direction < 0 ? <Undo2 size={15} /> : <Redo2 size={15} />}
+                </button>
+              ))}
               <button
                 className="outline-button"
                 aria-pressed={marking}
@@ -627,6 +667,7 @@ export default function App() {
             const d = current.current;
             if (regenerate && d.ja.trim() && !d.dirty.includes("en")) {
               remember("英文の再生成前");
+              if (!d.dirty.length) checkpoint();
               update({
                 ...d,
                 dirty: ["ja"],
@@ -678,7 +719,7 @@ export default function App() {
               表現を推敲
             </h3>
             <p>
-              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」「指示して書き換え」のメニューが出て、選ぶと候補のリストを表示します。「指示して書き換え」では、「もっと簡潔に」のように書き換え方を文章で指示できます。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、メニュー左端の矢印で直前の書き換えを元に戻せます。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
+              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」「指示して書き換え」のメニューが出て、選ぶと候補のリストを表示します。「指示して書き換え」では、「もっと簡潔に」のように書き換え方を文章で指示できます。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、原稿名の右の「戻る」「進む」（メニュー左端の矢印も同じ）で、編集と訳をまとめて前後の状態に切り替えられます。このとき翻訳は行いません。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
               Alt＋Enter でメニューを開けます。
             </p>
             <h3>
@@ -721,7 +762,7 @@ export default function App() {
           retry={() => retryAssist((n) => n + 1)}
           more={() => void more()}
           apply={apply}
-          undo={applied && draft[applied.lang] === applied.text ? undoApply : null}
+          undo={history.current.past.length ? () => travel(-1) : null}
           close={closeMenu}
         />
       )}
