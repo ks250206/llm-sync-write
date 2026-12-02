@@ -577,7 +577,7 @@ export default function App() {
                 className="outline-button"
                 aria-pressed={marking}
                 aria-label="変更箇所をハイライト"
-                title="前回の同期で訳が変わった箇所をハイライト"
+                title="AI が書き換えた箇所をハイライト"
                 onClick={() => setMarking((on) => !on)}
               >
                 <Highlighter size={15} />
