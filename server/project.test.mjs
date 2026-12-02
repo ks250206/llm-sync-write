@@ -132,11 +132,62 @@ test("inside a changed paragraph, only the changed sentences are translated agai
   );
   assert.equal(translated(lines), "One.\nTwo. <二改。>\nThree.");
 
-  // Sentence counts differ between the languages: the paragraph is revised as a whole.
+  // Two sentences that the translation merged into one are revised together.
   const uneven = planSync("一。二。", "One and two.", "一。二改。", "ja");
   assert.deepEqual(uneven.jobs, [
     { text: "一。二改。", before: "一。二。", translation: "One and two." },
   ]);
+
+  // The translation merged the first two sentences and split the fourth: sentences are
+  // matched in groups, and only the group that changed is sent.
+  const merged =
+    "試料はパルスレーザー堆積法で作製した。基板温度は500 °Cとした。膜厚は約80 nmである。測定はSPring-8で行ったが、信号は弱く、積算に長い時間を要した。結果を図に示す。";
+  const mergedEn =
+    "The samples were prepared by pulsed laser deposition at a substrate temperature of 500 °C. The film thickness was about 80 nm. The measurements were performed at SPring-8. The signal was weak and required long accumulation times. The results are shown in the figure.";
+  const inserted = planSync(
+    merged,
+    mergedEn,
+    merged.replace("測定は", "新しい文を加えた。測定は"),
+    "ja",
+  );
+  assert.deepEqual(inserted.jobs, [{ text: "新しい文を加えた。" }]);
+  assert.equal(
+    translated(inserted),
+    mergedEn.replace("The measurements", "<新しい文を加えた。> The measurements"),
+  );
+  const within = planSync(merged, mergedEn, merged.replace("基板温度は", "追加。基板温度は"), "ja");
+  assert.deepEqual(within.jobs, [
+    {
+      text: "試料はパルスレーザー堆積法で作製した。追加。基板温度は500 °Cとした。",
+      before: "試料はパルスレーザー堆積法で作製した。基板温度は500 °Cとした。",
+      translation:
+        "The samples were prepared by pulsed laser deposition at a substrate temperature of 500 °C.",
+    },
+  ]);
+  const split = planSync(merged, mergedEn, merged.replace("信号は弱く", "信号は微弱で"), "ja");
+  assert.deepEqual(
+    split.jobs.map((j) => j.translation),
+    [
+      "The measurements were performed at SPring-8. The signal was weak and required long accumulation times.",
+    ],
+  );
+  // English to Japanese: the changed group replaces both sentences it was translated as.
+  const reverse = planSync(mergedEn, merged, mergedEn.replace("500 °C", "600 °C"), "en");
+  assert.deepEqual(
+    reverse.jobs.map((j) => j.translation),
+    ["試料はパルスレーザー堆積法で作製した。基板温度は500 °Cとした。"],
+  );
+  assert.equal(
+    translated(reverse),
+    merged.replace(
+      /^.*?とした。/,
+      "<" + mergedEn.replace("500", "600").split(". The film")[0] + ".>",
+    ),
+  );
+  assert.equal(
+    translated(planSync(merged, mergedEn, merged.replace("膜厚は約80 nmである。", ""), "ja")),
+    mergedEn.replace("The film thickness was about 80 nm. ", ""),
+  );
 
   // Text unrelated to what stood there is translated afresh, not as a revision.
   assert.deepEqual(planSync(ja, en, "全く別の話題について書き直した文章である。", "ja").jobs, [

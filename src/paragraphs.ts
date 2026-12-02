@@ -128,6 +128,74 @@ function similarity(a: string, b: string, lang: string) {
   return shared / Math.max(before.length, now.length, 1);
 }
 
+// Which sentences of a text and of its translation belong together when their numbers differ:
+// a translation merges and splits sentences. Lengths decide, as in Gale and Church's aligner,
+// along with the numbers and Latin-script terms that both sides share. Each group is a run of
+// sentences on either side, given by its end indexes. Null when the two do not line up.
+type Group = { source: Range; target: Range };
+function groups(source: string[], target: string[]): Group[] | null {
+  const n = source.length;
+  const m = target.length;
+  if (!n || !m || n * m > 10000) return null;
+  const sizes = (list: string[]) =>
+    list.reduce((sum, s) => [...sum, sum[sum.length - 1] + s.replace(/\s/g, "").length], [0]);
+  const terms = (list: string[]) =>
+    list.map((s) => new Set(s.toLowerCase().match(/[a-z0-9]{2,}|\d/g)));
+  const [sourceSize, targetSize] = [sizes(source), sizes(target)];
+  const [sourceTerms, targetTerms] = [terms(source), terms(target)];
+  const ratio = targetSize[m] / Math.max(sourceSize[n], 1);
+  const shared = (i: number, a: number, j: number, b: number) => {
+    const theirs = new Set(targetTerms.slice(j - b, j).flatMap((set) => [...set]));
+    const ours = new Set(sourceTerms.slice(i - a, i).flatMap((set) => [...set]));
+    return [...ours].filter((term) => theirs.has(term)).length;
+  };
+  // A group joins up to four sentences on one side, or two on both.
+  const shapes: [number, number][] = [1, 2, 3, 4].flatMap((k): [number, number][] =>
+    k === 1
+      ? [[1, 1]]
+      : k === 2
+        ? [
+            [1, 2],
+            [2, 1],
+            [2, 2],
+          ]
+        : [
+            [1, k],
+            [k, 1],
+          ],
+  );
+  const width = m + 1;
+  const cost = new Float64Array((n + 1) * width).fill(Infinity);
+  const step = new Int8Array((n + 1) * width).fill(-1);
+  cost[0] = 0;
+  for (let i = 1; i <= n; i++)
+    for (let j = 1; j <= m; j++)
+      shapes.forEach(([a, b], k) => {
+        if (a > i || b > j || cost[(i - a) * width + j - b] === Infinity) return;
+        const expected = (sourceSize[i] - sourceSize[i - a]) * ratio;
+        const actual = targetSize[j] - targetSize[j - b];
+        const off = (actual - expected) ** 2 / (6.8 * (actual + expected));
+        const total =
+          cost[(i - a) * width + j - b] + off + 2.3 * (a + b - 2) - 1.5 * shared(i, a, j, b);
+        if (total < cost[i * width + j]) {
+          cost[i * width + j] = total;
+          step[i * width + j] = k;
+        }
+      });
+  if (step[n * width + m] < 0) return null;
+  const out: Group[] = [];
+  for (let i = n, j = m; i > 0;) {
+    const [a, b] = shapes[step[i * width + j]];
+    // Sides of very different lengths are no translation of each other.
+    const sides = [(sourceSize[i] - sourceSize[i - a]) * ratio, targetSize[j] - targetSize[j - b]];
+    if (Math.max(...sides) >= 30 && Math.max(...sides) > 3 * Math.min(...sides)) return null;
+    out.unshift({ source: [i - a, i], target: [j - b, j] });
+    i -= a;
+    j -= b;
+  }
+  return out;
+}
+
 // One piece of text to translate. `before` and `translation` are set when the piece revises
 // text that is already translated, so its translation can be edited, not rewritten.
 export type Job = { text: string; before?: string; translation?: string };
@@ -136,7 +204,8 @@ export type SyncPlan = { jobs: Job[]; merge: (translated: string[]) => string };
 // Plans a sync that leaves alone whatever did not change. `baseSource` and `baseTarget` are
 // the pair before the edits. The pair is matched paragraph by paragraph, a changed paragraph
 // line by line, and a changed line sentence by sentence, as far as both sides have the same
-// number of pieces. Pieces that did not change keep their translation to the letter.
+// number of pieces. Sentences that the translation merged or split are matched in groups.
+// Pieces that did not change keep their translation to the letter.
 // Returns null when there is no earlier translation to build on.
 export function planSync(
   baseSource: string,
@@ -148,8 +217,8 @@ export function planSync(
   const to = from === "ja" ? "en" : "ja";
   const jobs: Job[] = [];
   type Render = (translated: string[]) => string;
-  const job = (text: string, old?: { source: string; target: string }): Render => {
-    const revises = old && similarity(old.source, text, from) >= 0.5;
+  const job = (text: string, old?: { source: string; target: string }, stays = false): Render => {
+    const revises = old && (stays || similarity(old.source, text, from) >= 0.5);
     const index =
       jobs.push(revises ? { text, before: old.source, translation: old.target } : { text }) - 1;
     return (translated) => translated[index];
@@ -161,8 +230,44 @@ export function planSync(
       const before = split(oldSource, from);
       const kept = split(oldTarget, to);
       const pieces = split(now, from);
-      if (!before || !kept || !pieces || before.length !== kept.length) continue;
+      if (!before || !kept || !pieces) continue;
       const match = align(before, pieces);
+      // Sentences are grouped first: a translation merges and splits them.
+      const paired = l === levels.length - 1 ? groups(before, kept) : null;
+      if (paired?.some(({ source, target }) => source[1] - source[0] + target[1] - target[0] > 2)) {
+        // A group that is still there whole keeps its translation, and what stands between
+        // two such groups replaces what stood there.
+        const where = before.map((_, i) => match.indexOf(i));
+        const parts: Render[] = [];
+        let done = 0; // pieces already placed
+        let changed: Group[] = [];
+        const between = (until: number) => {
+          const text = pieces.slice(done, until).join(glue(from));
+          const old = changed.length && {
+            source: before.slice(changed[0].source[0], changed.at(-1)!.source[1]).join(glue(from)),
+            target: kept.slice(changed[0].target[0], changed.at(-1)!.target[1]).join(glue(to)),
+          };
+          // With a sentence of theirs still there, the changed groups are revised for sure.
+          const stays = changed.some((group) => where.slice(...group.source).some((j) => j >= 0));
+          if (text) parts.push(old ? job(text, old, stays) : job(text));
+          changed = [];
+        };
+        for (const group of paired) {
+          const [first, last] = group.source;
+          const at = where[first];
+          if (at < 0 || where.slice(first, last).some((j, k) => j !== at + k)) {
+            changed.push(group);
+            continue;
+          }
+          between(at);
+          const same = kept.slice(...group.target).join(glue(to));
+          parts.push(() => same);
+          done = at + last - first;
+        }
+        between(pieces.length);
+        return (translated) => parts.map((part) => part(translated)).join(glue(to));
+      }
+      if (before.length !== kept.length) continue;
       let next = 0; // the earliest old piece not yet matched or paired
       const parts = pieces.map((piece, j): Render => {
         if (match[j] >= 0) {
