@@ -4,9 +4,9 @@ import { createServer } from "node:http";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, delimiter } from "node:path";
 import { tmpdir } from "node:os";
-import { cliArgs, promptFor, validate, writingApi } from "./bridge.mjs";
+import { cliArgs, createWritingApi, promptFor, validate, writingApi } from "./bridge.mjs";
 
-import { defaults as settings } from "../src/settings.ts";
+import { defaults as settings, validModel } from "../src/settings.ts";
 import { plainText } from "./plain.mjs";
 const body = { operation: "translate", lang: "ja", text: "研究原稿", settings };
 
@@ -20,6 +20,8 @@ test("validates models, per-provider effort and selected text before invoking a 
     { operation: "word", selection: "missing" },
   ])
     assert.throws(() => validate({ ...body, ...invalid }));
+  for (const model of ["", "gpt-5.5", "org/model:tag_1"]) assert.ok(validModel(model));
+  for (const model of ["my model", "-x", "a".repeat(101)]) assert.ok(!validModel(model));
 });
 
 test("all operations honour role, English variety, complexity and author instructions", () => {
@@ -58,6 +60,13 @@ test("cleans model output while preserving scientific notation, ratios and parag
     plainText("## Result\n_Both_ use x_i * y_i and [12]."),
     "Result\nBoth use x_i * y_i and [12].",
   );
+  for (const kept of ["$a^*$ and $b^*$", "p < 0.05 (*) and p < 0.01 (*)", "a * b * c"])
+    assert.equal(plainText(kept), kept);
+  assert.equal(plainText("*in situ* と *重要* な 点"), "in situ と重要な点");
+  assert.equal(
+    plainText("サーバー 構成 と データ 解析。 次の 文"),
+    "サーバー構成とデータ解析。次の文",
+  );
 });
 test("forwards model, effort and speed in each CLI's syntax", () => {
   const s = { ...settings, model: "custom-model", effort: "high", speed: "fast" };
@@ -87,31 +96,45 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
         "const fs = require('node:fs');",
         "const input = fs.readFileSync(0,'utf8');",
         "if (!input.includes('研究原稿')) process.exit(1);",
-        "const output = JSON.stringify(input.includes('selected word') ? {options:[{label:'簡潔',text:'原稿'}]} : {text:'manuscript'});",
+        "let output = JSON.stringify(input.includes('selected word') ? {options:[{label:'簡潔',text:'原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : 'manuscript'});",
+        "if (input.includes('前置き')) output = 'Here is the JSON.\\n\\x60\\x60\\x60json\\n' + output + '\\n\\x60\\x60\\x60';",
         "const i=process.argv.indexOf('--output-last-message');",
-        "if(i<0) process.stdout.write(output); else fs.writeFileSync(process.argv[i+1],output);",
+        "const write=()=>i<0 ? process.stdout.write(output) : fs.writeFileSync(process.argv[i+1],output);",
+        "if (input.includes('低速')) setTimeout(write, 5000); else write();",
       ].join("\n"),
     );
     await chmod(path, 0o755);
   }
   process.env.PATH = fixture + delimiter + envPath;
-  const server = createServer((req, res) => writingApi(req, res, () => res.writeHead(404).end()));
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  const origin = "http://127.0.0.1:" + server.address().port;
-  const send = (payload, headers = {}) =>
-    fetch(origin + "/api/write", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-SyncWrite": "1", origin, ...headers },
-      body: JSON.stringify(payload),
-    });
+  const listen = async (api) => {
+    const server = createServer((req, res) => api(req, res, () => res.writeHead(404).end()));
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const origin = "http://127.0.0.1:" + server.address().port;
+    return (payload, headers = {}) =>
+      fetch(origin + "/api/write", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-SyncWrite": "1", origin, ...headers },
+        body: JSON.stringify(payload),
+      });
+  };
+  const send = await listen(writingApi);
   for (const provider of ["codex", "claude"]) {
     const req = { ...body, settings: { ...settings, provider } };
     assert.deepEqual(await (await send(req)).json(), { text: "manuscript" });
     assert.deepEqual(await (await send({ ...req, operation: "word", selection: "研究" })).json(), {
       options: [{ label: "簡潔", text: "原稿" }],
     });
+    const wrapped = await send({ ...req, text: "研究原稿 前置き" });
+    assert.deepEqual(await wrapped.json(), { text: "manuscript" });
+    const oversized = await send({ ...req, text: "研究原稿 長文" });
+    assert.equal(oversized.status, 422);
+    assert.match((await oversized.json()).error, /32,000 文字/);
   }
+  const sendSlow = await listen(createWritingApi({ timeoutMs: 300 }));
+  const slow = await sendSlow({ ...body, text: "研究原稿 低速" });
+  assert.equal(slow.status, 504);
+  assert.match((await slow.json()).error, /秒以内/);
   assert.equal((await send(body, { origin: "https://elsewhere.example" })).status, 403);
   assert.equal((await send(body, { "X-SyncWrite": "" })).status, 403);
 });

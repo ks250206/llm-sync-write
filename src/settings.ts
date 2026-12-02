@@ -21,6 +21,7 @@ export const defaults: Settings = {
   complexity: 2,
   instructions: "",
 };
+export const validModel = (model: string) => /^(?:[A-Za-z0-9][A-Za-z0-9._:/-]{0,99})?$/.test(model);
 export function validSettings(value: unknown): value is Settings {
   if (!value || typeof value !== "object") return false;
   const s = value as Partial<Settings>;
@@ -29,7 +30,7 @@ export function validSettings(value: unknown): value is Settings {
     typeof s.effort === "string" &&
     efforts[s.provider].includes(s.effort) &&
     typeof s.model === "string" &&
-    /^(?:[A-Za-z0-9][A-Za-z0-9._:/-]{0,99})?$/.test(s.model) &&
+    validModel(s.model) &&
     (s.speed === "standard" || s.speed === "fast") &&
     (s.dialect === "US" || s.dialect === "UK") &&
     typeof s.complexity === "number" &&

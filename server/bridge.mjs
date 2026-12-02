@@ -23,6 +23,14 @@ class RequestError extends Error {
   }
 }
 
+// Models sometimes wrap the JSON in a code fence or a sentence; take the outermost object.
+function parseAnswer(value) {
+  const start = value.indexOf("{");
+  const end = value.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error("invalid output");
+  return JSON.parse(value.slice(start, end + 1));
+}
+
 export function validate(body) {
   const { operation, lang, text, selection, settings } = body ?? {};
   if (
@@ -171,12 +179,15 @@ export async function generate(body, signal) {
       signal,
     );
     const value = body.settings.provider === "codex" ? await readFile(output, "utf8") : raw;
-    const result = JSON.parse(
-      value.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/g, ""),
-    );
+    const result = parseAnswer(value);
     if (body.operation === "translate" && typeof result?.text === "string") {
       const text = plainText(result.text);
-      if (text && text.length <= MAX_TEXT) return { text };
+      if (text.length > MAX_TEXT)
+        throw new RequestError(
+          422,
+          "翻訳結果が 1 ペインの上限 32,000 文字を超えました。原稿を分割してください。",
+        );
+      if (text) return { text };
     }
     if (body.operation !== "translate" && Array.isArray(result?.options)) {
       const options = result.options
@@ -192,10 +203,18 @@ export async function generate(body, signal) {
   }
 }
 
-export async function writingApi(req, res, next) {
+export const writingApi = createWritingApi();
+export function createWritingApi({ timeoutMs = 120000 } = {}) {
+  return (req, res, next) => handle(req, res, next, timeoutMs);
+}
+async function handle(req, res, next, timeoutMs) {
   if (req.url?.split("?")[0] !== "/api/write") return next();
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 120000);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   res.on("close", () => controller.abort());
   try {
     if (req.method !== "POST") throw new RequestError(405, "POST が必要です。");
@@ -233,7 +252,15 @@ export async function writingApi(req, res, next) {
     res
       .writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" })
       .end(JSON.stringify(answer));
-  } catch (error) {
+  } catch (caught) {
+    const error = timedOut
+      ? new RequestError(
+          504,
+          "AI の応答が " +
+            Math.round(timeoutMs / 1000) +
+            " 秒以内に完了しませんでした。原稿を分割するか、推論レベルを下げて再試行してください。",
+        )
+      : caught;
     if (!res.destroyed)
       res.writeHead(error.status ?? 502, { "Content-Type": "application/json" }).end(
         JSON.stringify({

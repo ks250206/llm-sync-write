@@ -62,10 +62,29 @@ export function parseProject(value: unknown): Project {
     throw new Error("原稿、設定、または履歴のデータが正しくありません。");
   return project(p.draft, p.settings, p.snapshots);
 }
+// Keep every valid part of a stored project, so one bad field cannot discard the manuscript.
+export function recoverProject(value: unknown): Project {
+  const p = (value && typeof value === "object" ? value : {}) as Partial<Project>;
+  const snapshots: Snapshot[] = [];
+  for (const s of Array.isArray(p.snapshots) ? p.snapshots : [])
+    if (validSnapshot(s) && !snapshots.some((kept) => kept.id === s.id)) snapshots.push(s);
+  return project(
+    validDraft(p.draft) ? p.draft : initialDraft,
+    validSettings(p.settings) ? p.settings : defaults,
+    snapshots.slice(0, maxSnapshots),
+  );
+}
 export function loadProject(): Project {
   try {
     const stored = localStorage.getItem(projectKey);
-    if (stored) return parseProject(JSON.parse(stored));
+    if (stored) {
+      const value: unknown = JSON.parse(stored);
+      try {
+        return parseProject(value);
+      } catch {
+        return recoverProject(value);
+      }
+    }
     const oldDraft = JSON.parse(localStorage.getItem("syncwrite.draft.v1") ?? "null");
     const settings = {
       ...defaults,

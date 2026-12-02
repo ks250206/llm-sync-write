@@ -75,7 +75,8 @@ export default function App() {
   const translation = useRef<AbortController | null>(null);
   const start = sel?.[mode === "word" ? "wordStart" : "start"] ?? 0;
   const end = sel?.[mode === "word" ? "wordEnd" : "end"] ?? 0;
-  const context = sel ? draft[sel.lang] : "";
+  const lang = sel?.lang;
+  const context = lang ? draft[lang] : "";
   const selected = context.slice(start, end);
 
   useEffect(() => {
@@ -96,8 +97,8 @@ export default function App() {
   useEffect(() => {
     setOptions([]);
     setAssistState("");
-    if (!sel || !selected.trim()) return;
-    const demo = defaultStyle(settings) && sampleOptions(sel.lang, mode, selected);
+    if (!lang || !selected.trim()) return;
+    const demo = defaultStyle(settings) && sampleOptions(lang, mode, selected);
     if (demo) {
       setOptions(demo);
       return;
@@ -106,14 +107,7 @@ export default function App() {
     setAssistState("loading");
     const timer = setTimeout(async () => {
       try {
-        const result = await requestAI(
-          mode,
-          sel.lang,
-          context,
-          selected,
-          settings,
-          controller.signal,
-        );
+        const result = await requestAI(mode, lang, context, selected, settings, controller.signal);
         if (!controller.signal.aborted) {
           setOptions(result.options);
           setAssistState("");
@@ -127,7 +121,8 @@ export default function App() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [sel, selected, context, mode, settings, attempt]);
+    // Keyed on the selected range: moving the caret inside a sentence keeps its candidates.
+  }, [lang, start, end, context, mode, settings, attempt]);
 
   function update(next: Draft) {
     current.current = next;
@@ -330,11 +325,9 @@ export default function App() {
             </div>
           </div>
           {(conflict || syncError) && (
-            <div className={"sync-note " + (syncError || conflict ? "attention" : "")}>
+            <div className="sync-note attention">
               <span>
-                {conflict
-                  ? "両側に編集があります。どちらの原稿から同期しますか？"
-                  : syncError || "編集内容はペインを離れると同期されます。"}
+                {conflict ? "両側に編集があります。どちらの原稿から同期しますか？" : syncError}
               </span>
               {draft.dirty.map((l) => (
                 <button
@@ -452,10 +445,14 @@ export default function App() {
             setSyncing(false);
             setSettings(s);
             setDialog(null);
-            if (regenerate && current.current.ja.trim() && !current.current.dirty.includes("en")) {
+            const d = current.current;
+            if (regenerate && d.ja.trim() && !d.dirty.includes("en")) {
               remember("英文の再生成前");
-              update({ ...current.current, dirty: ["ja"] });
+              update({ ...d, dirty: ["ja"] });
               void sync("ja", false, s);
+            } else if ((syncing || syncError) && d.dirty.length === 1) {
+              // Opening this dialog blurs the pane and starts a sync; redo it with the new settings.
+              void sync(d.dirty[0], false, s);
             }
             setToast("AI 設定を保存しました");
           }}

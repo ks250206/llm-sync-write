@@ -155,13 +155,21 @@ export async function requestAI(
   settings: Settings,
   signal: AbortSignal,
 ) {
-  const res = await fetch("/api/write", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-SyncWrite": "1" },
-    signal,
-    body: JSON.stringify({ operation, lang, text, selection, settings }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "AI に接続できませんでした。");
+  let res: Response;
+  try {
+    res = await fetch("/api/write", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-SyncWrite": "1" },
+      signal,
+      body: JSON.stringify({ operation, lang, text, selection, settings }),
+    });
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new Error(
+      "AI 接続に到達できません。pnpm dev または pnpm preview で起動しているか確認してください。",
+    );
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new Error(data?.error || "AI に接続できませんでした。");
   return data as { text: string; options: Option[] };
 }

@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { initialDraft } from "../src/data.ts";
 import { defaults } from "../src/settings.ts";
-import { maxSnapshots, packProject, unpackProject, project, snapshot } from "../src/project.ts";
+import {
+  maxSnapshots,
+  packProject,
+  parseProject,
+  project,
+  recoverProject,
+  snapshot,
+  unpackProject,
+} from "../src/project.ts";
 
 test("gzip round trip preserves bilingual drafts, all checkpoints, and writing preferences", async () => {
   const checkpoints = Array.from({ length: maxSnapshots }, (_, i) =>
@@ -29,4 +37,12 @@ test("rejects broken gzip, unsupported versions, malformed snapshots and style v
   ]) {
     await assert.rejects(unpackProject(await packProject({ ...p, ...bad })));
   }
+});
+test("a stored project with one bad field keeps its manuscript and valid checkpoints", () => {
+  const draft = { ...initialDraft, ja: "保存済みの原稿", dirty: ["ja"] };
+  const kept = snapshot(draft, "手動保存");
+  const stored = project(draft, { ...defaults, model: "my model" }, [kept, kept, { id: "x" }]);
+  assert.throws(() => parseProject(stored));
+  assert.deepEqual(recoverProject(stored), project(draft, defaults, [kept]));
+  assert.deepEqual(recoverProject(null), project(initialDraft, defaults, []));
 });

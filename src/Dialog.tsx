@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Cpu, X, Zap, Gauge, Info, Terminal } from "lucide-react";
-import { type Settings, levels } from "./settings";
+import { type Settings, efforts, levels, validModel } from "./settings";
 
 export function Dialog({
   title,
@@ -51,13 +51,22 @@ export function Preferences({
   const [s, set] = useState(value);
   const [translate, setTranslate] = useState(false);
   const [tab, setTab] = useState<"writing" | "model">("writing");
+  const [checked, setChecked] = useState(false);
   const claude = s.provider === "claude";
+  const model = s.model.trim();
+  const modelError = checked && !validModel(model);
   return (
     <Dialog title="AI 設定" close={close}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          save({ ...s, model: s.model.trim() }, translate && canTranslate);
+          // The model field is unmounted on the other tab, so validate here, not in the browser.
+          if (!validModel(model)) {
+            setChecked(true);
+            setTab("model");
+            return;
+          }
+          save({ ...s, model }, translate && canTranslate);
         }}
       >
         <div className="pref-tabs">
@@ -166,12 +175,17 @@ export function Preferences({
               <input
                 value={s.model}
                 maxLength={100}
-                pattern="[A-Za-z0-9][A-Za-z0-9._:\/\-]*"
+                aria-invalid={modelError}
                 onChange={(e) => set({ ...s, model: e.target.value })}
                 placeholder="CLI の既定モデル"
                 list="models"
               />
             </label>
+            {modelError && (
+              <p role="alert" className="file-error">
+                モデル名は英数字で始め、英数字と . _ : / - だけで入力してください。
+              </p>
+            )}
             <datalist id="models">
               {(claude ? ["opus", "sonnet", "haiku"] : ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"]).map(
                 (m) => (
@@ -182,15 +196,7 @@ export function Preferences({
             <label>
               推論レベル（effort）
               <select value={s.effort} onChange={(e) => set({ ...s, effort: e.target.value })}>
-                {[
-                  "default",
-                  ...(claude ? [] : ["minimal"]),
-                  "low",
-                  "medium",
-                  "high",
-                  "xhigh",
-                  ...(claude ? ["max"] : []),
-                ].map((k) => (
+                {efforts[s.provider].map((k) => (
                   <option value={k} key={k}>
                     {k === "default" ? "CLI の既定値" : k}
                   </option>
