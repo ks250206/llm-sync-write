@@ -258,5 +258,16 @@ test("a sentence is not cut at an abbreviation, and a dragged range is used as i
       ["A cell was developed (Fig. 1).", words, "word"],
     );
   }
-  assert.equal(locate(en, "en", 1, 2), null);
+  // A blank selection, or an empty pane, selects nothing but still gives the caret position
+  // for writing new text.
+  assert.deepEqual(locate(en, "en", 1, 2), {
+    lang: "en",
+    start: 1,
+    end: 1,
+    wordStart: 1,
+    wordEnd: 1,
+    at: 1,
+  });
+  assert.equal(locate("", "ja", 0, 0).at, 0);
+  assert.equal(locate(en, "en", 9, 9).at, 9);
 });

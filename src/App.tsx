@@ -53,6 +53,19 @@ import { FilesDialog, HistoryDialog } from "./ProjectDialogs";
 const language = (l: Lang) => (l === "ja" ? "日本語" : "英語");
 // The bridge accepts this many shown candidates when asked for different ones.
 const maxOptions = 30;
+// What to put before and after text inserted at `at`, so that it sits properly: a paragraph
+// of its own on an empty line of a manuscript that separates paragraphs by blank lines,
+// and a space on either side between English words.
+function padding(text: string, at: number, lang: Lang): [string, string] {
+  const [before, after] = [text.slice(0, at), text.slice(at)];
+  const emptyLine = /(^|\n)$/.test(before) && /^(\n|$)/.test(after);
+  if (emptyLine)
+    return /\n\s*\n/.test(text)
+      ? [/[^\n]\n$/.test(before) ? "\n" : "", /^\n[^\n]/.test(after) ? "\n" : ""]
+      : ["", ""];
+  if (lang !== "en") return ["", ""];
+  return [/\S$/.test(before) ? " " : "", /^[^\s.,;:!?)\]]/.test(after) ? " " : ""];
+}
 // And this many pieces of text in one partial translation.
 const maxJobs = 200;
 export default function App() {
@@ -68,7 +81,7 @@ export default function App() {
   const [spot, setSpot] = useState<Spot | null>(null);
   const [mode, setMode] = useState<Rewrite | null>(null);
   // The instruction being typed for a rewrite, and the one sent for the open menu.
-  const [instruction, setInstruction] = useState("");
+  const [typed, setTyped] = useState({ instruct: "", generate: "" });
   const [asked, setAsked] = useState("");
   // The sentence and word under the pointer.
   const [hover, setHover] = useState<Selection | null>(null);
@@ -110,6 +123,7 @@ export default function App() {
   const start = sel?.[mode === "word" ? "wordStart" : "start"] ?? 0;
   const end = sel?.[mode === "word" ? "wordEnd" : "end"] ?? 0;
   const lang = sel?.lang;
+  const at = sel?.at ?? 0;
   const context = lang ? draft[lang] : "";
   const selected = context.slice(start, end);
 
@@ -160,10 +174,13 @@ export default function App() {
     setAssistState("");
     moreRequest.current?.abort();
     setMoreState("");
-    if (!lang || !mode || !selected.trim() || (mode === "instruct" && !asked)) return;
-    const kind = mode === "word" ? "word" : "sentence";
+    const ask = request();
+    if (!lang || !ask) return;
     const demo =
-      mode !== "instruct" && defaultStyle(settings) && sampleOptions(lang, kind, selected);
+      ask.kind !== "insert" &&
+      !ask.extra.instruction &&
+      defaultStyle(settings) &&
+      sampleOptions(lang, ask.kind, selected);
     if (demo) {
       setOptions(demo);
       return;
@@ -172,10 +189,15 @@ export default function App() {
     setAssistState("loading");
     const timer = setTimeout(async () => {
       try {
-        const result = await requestAI(kind, lang, context, selected, settings, controller.signal, {
-          offset: start,
-          instruction: mode === "instruct" ? asked : undefined,
-        });
+        const result = await requestAI(
+          ask.kind,
+          lang,
+          context,
+          ask.text,
+          settings,
+          controller.signal,
+          ask.extra,
+        );
         if (!controller.signal.aborted) {
           setOptions(result.options);
           setAssistState("");
@@ -190,7 +212,18 @@ export default function App() {
       controller.abort();
     };
     // Keyed on the selected range: moving the caret inside a sentence keeps its candidates.
-  }, [lang, start, end, context, mode, asked, settings, attempt]);
+  }, [lang, start, end, at, context, mode, asked, settings, attempt]);
+  // What the open menu asks the CLI for, or null while there is nothing to ask yet: a
+  // rewrite of the selection, or new text at the caret. The typed kinds wait to be sent.
+  function request() {
+    const instruction = mode === "instruct" || mode === "generate" ? asked : undefined;
+    if (!mode || instruction === "") return null;
+    if (mode === "generate")
+      return { kind: "insert" as const, text: "", extra: { offset: at, instruction } };
+    if (!selected.trim()) return null;
+    const kind = mode === "word" ? ("word" as const) : ("sentence" as const);
+    return { kind, text: selected, extra: { offset: start, instruction } };
+  }
 
   function update(next: Draft) {
     current.current = next;
@@ -402,9 +435,9 @@ export default function App() {
     setMode(null);
     setAsked("");
     // The menu opens at the click, or at the start of a selected range.
-    const from = target?.prefers ? target.wordStart : anchor;
-    const upTo = target?.prefers === "word" ? target.wordEnd : (target?.end ?? anchor);
-    setSpot(target && pane ? pane.spot(from, upTo) : null);
+    const from = target.prefers ? target.wordStart : anchor;
+    const upTo = target.prefers === "word" ? target.wordEnd : Math.max(target.end, anchor);
+    setSpot(pane ? pane.spot(from, upTo) : null);
   }
   function closeMenu() {
     setSel(null);
@@ -424,21 +457,18 @@ export default function App() {
     );
   }
   async function more() {
-    if (!lang || !mode || !selected) return;
+    const ask = request();
+    if (!lang || !ask) return;
     const controller = new AbortController();
     moreRequest.current = controller;
     setMoreState("loading");
     try {
-      const shown = {
-        exclude: options.map((o) => o.text),
-        offset: start,
-        instruction: mode === "instruct" ? asked : undefined,
-      };
+      const shown = { ...ask.extra, exclude: options.map((o) => o.text) };
       const result = await requestAI(
-        mode === "word" ? "word" : "sentence",
+        ask.kind,
         lang,
         context,
-        selected,
+        ask.text,
         settings,
         controller.signal,
         shown,
@@ -455,17 +485,21 @@ export default function App() {
     }
   }
   function apply(option: Option) {
-    if (!sel || !selected || current.current[sel.lang] !== context) return;
-    const replaced = context.slice(0, start) + option.text + context.slice(end);
+    if (!sel || !mode || current.current[sel.lang] !== context) return;
+    const writes = mode === "generate";
+    if (!writes && !selected) return;
+    // New text goes in at the caret; a rewrite takes the place of the selection.
+    const [from, to] = writes ? [at, at] : [start, end];
+    const [lead, trail] = writes ? padding(context, at, sel.lang) : ["", ""];
+    const replaced = context.slice(0, from) + lead + option.text + trail + context.slice(to);
     if (replaced.length > 32000) {
       setToast("候補を適用すると 32,000 文字を超えます。");
       return;
     }
     // The candidate is the assistant's writing: mark what it changed in this pane too.
-    const written = changedRanges(selected, option.text, sel.lang).map(([from, to]): Range => [
-      start + from,
-      start + to,
-    ]);
+    const written: Range[] = writes
+      ? [[from + lead.length, from + lead.length + option.text.length]]
+      : changedRanges(selected, option.text, sel.lang).map(([a, b]) => [start + a, start + b]);
     edit(sel.lang, replaced, "候補の適用前", written);
     void sync(sel.lang);
     setToast("候補を原稿に反映しました");
@@ -632,6 +666,7 @@ export default function App() {
                 select={(a, b, menu) => choose(l, a, b, menu)}
                 point={(offset) => point(l, offset)}
                 hover={hover?.lang === l ? hover : null}
+                insertAt={sel?.lang === l && mode === "generate" ? sel.at : null}
                 change={(s, caret, pasted) => {
                   edit(l, s);
                   // Pasted text is complete as it is: translate it at once. Typed text waits
@@ -760,7 +795,7 @@ export default function App() {
               表現を推敲
             </h3>
             <p>
-              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」「指示して書き換え」のメニューが出て、選ぶと候補のリストを表示します。「指示して書き換え」では、「もっと簡潔に」のように書き換え方を文章で指示できます。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、原稿名の右の「戻る」「進む」（メニュー左端の矢印も同じ）で、編集と訳をまとめて前後の状態に切り替えられます。このとき翻訳は行いません。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
+              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」「指示して書き換え」「ここに文章を生成」のメニューが出て、選ぶと候補のリストを表示します。「指示して書き換え」では、「もっと簡潔に」のように書き換え方を文章で指示できます。「ここに文章を生成」では、クリックした位置に、指示した内容の文章を割り込ませます。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、原稿名の右の「戻る」「進む」（メニュー左端の矢印も同じ）で、編集と訳をまとめて前後の状態に切り替えられます。このとき翻訳は行いません。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
               Alt＋Enter でメニューを開けます。
             </p>
             <h3>
@@ -791,10 +826,13 @@ export default function App() {
             setMode(next);
             setAsked("");
           }}
-          instruction={instruction}
-          setInstruction={setInstruction}
+          instruction={mode === "generate" ? typed.generate : typed.instruct}
+          setInstruction={(text) =>
+            setTyped({ ...typed, [mode === "generate" ? "generate" : "instruct"]: text })
+          }
           ask={setAsked}
           asked={asked}
+          hasSentence={sel.end > sel.start}
           hasWord={sel.wordEnd > sel.wordStart}
           options={options}
           state={assistState}

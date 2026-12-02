@@ -49,6 +49,10 @@ test("validates models, per-provider effort and selected text before invoking a 
     { operation: "sentence", selection: "研究原稿", instruction: " " },
     { operation: "sentence", selection: "研究原稿", instruction: "x".repeat(1001) },
     { instruction: "短く" },
+    { operation: "insert", offset: 2 },
+    { operation: "insert", offset: 5, instruction: "結論を書く" },
+    { operation: "insert", offset: -1, instruction: "結論を書く" },
+    { operation: "insert", offset: 2, instruction: "" },
     { operation: "word", selection: "研究", exclude: Array(31).fill("原稿") },
   ])
     assert.throws(() => validate({ ...body, ...invalid }));
@@ -192,6 +196,16 @@ test("each model lists only the effort levels and speed that it accepts", () => 
   );
   assert.equal(JSON.parse(promptFor(told).split("\n").pop()).author_instruction, "もっと簡潔に");
   assert.doesNotMatch(promptFor({ ...told, instruction: undefined }), /author_instruction/);
+  // New text is asked for at a marked position, with nothing selected; also in an empty pane.
+  const here = { ...body, operation: "insert", offset: 2, instruction: "結論を 1 文で書く" };
+  validate(here);
+  validate({ ...here, text: "", offset: 0 });
+  assert.match(promptFor(here), /Write new Japanese text.*marked ⟦⟧ in insert_at/);
+  assert.deepEqual(JSON.parse(promptFor(here).split("\n").pop()), {
+    manuscript: "研究原稿",
+    insert_at: "研究⟦⟧原稿",
+    author_instruction: "結論を 1 文で書く",
+  });
   // A further request names the candidates already shown.
   const again = promptFor({ ...body, operation: "word", selection: "研究", exclude: ["原稿"] });
   assert.match(again, /already_offered/);
@@ -251,7 +265,7 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
         "const data = JSON.parse(input.trim().split('\\n').pop());",
         "const me = require('node:path').basename(process.argv[1]);",
         "const parts = (data.units ?? []).map((u) => '訳:' + u.text + '\\n\\n続き').slice(input.includes('段落不足') ? 1 : 0);",
-        "let output = JSON.stringify(data.units ? {paragraphs:parts} : input.includes('selected word') ? {options:[{label:input.includes('担当') ? me : '簡潔',text:'原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : input.includes('担当') ? me : 'manuscript'});",
+        "let output = JSON.stringify(data.units ? {paragraphs:parts} : input.includes('selected word') || data.insert_at ? {options:[{label:input.includes('担当') ? me : '簡潔',text:data.insert_at ? '生成文' : '原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : input.includes('担当') ? me : 'manuscript'});",
         "if (input.includes('前置き')) output = 'Here is the JSON.\\n\\x60\\x60\\x60json\\n' + output + '\\n\\x60\\x60\\x60';",
         "const i=process.argv.indexOf('--output-last-message');",
         "const write=()=>i<0 ? process.stdout.write(output) : fs.writeFileSync(process.argv[i+1],output);",
@@ -281,6 +295,10 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
     const word = { ...req, operation: "word", selection: "研究" };
     assert.equal((await (await send({ ...word, exclude: ["別の語"] })).json()).options.length, 1);
     assert.equal((await (await send({ ...word, exclude: ["原稿"] })).json()).code, "output");
+    const inserted = { ...req, operation: "insert", offset: 4, instruction: "結論を書く" };
+    assert.deepEqual(await (await send(inserted)).json(), {
+      options: [{ label: "簡潔", text: "生成文" }],
+    });
     const wrapped = await send({ ...req, text: "研究原稿 前置き" });
     assert.deepEqual(await wrapped.json(), { text: "manuscript" });
     const oversized = await send({ ...req, text: "研究原稿 長文" });

@@ -1,7 +1,8 @@
 export type Lang = "ja" | "en";
 export type Mode = "sentence" | "word";
-// What the rewrite menu offers: the two above, and a rewrite that follows a typed instruction.
-export type Rewrite = Mode | "instruct";
+// What the rewrite menu offers: the two above, a rewrite that follows a typed instruction,
+// and new text written at the caret from a typed request.
+export type Rewrite = Mode | "instruct" | "generate";
 export type Option = { label: string; text: string };
 import { sentenceSpans } from "./paragraphs.ts";
 import type { ModelChoice, Settings } from "./settings";
@@ -134,15 +135,18 @@ export function sampleTranslation(lang: Lang, text: string) {
   }
   return parts.join("");
 }
-// A click selects the sentence and the word around it. `prefers` marks a range the author
-// selected: "word" for words inside a sentence, which stays the sentence to rewrite, and
-// "sentence" for a longer range, which is then rewritten as it is by either choice.
+// A click selects the sentence and the word around it; `at` is where the caret went, for
+// text to be written there. `prefers` marks a range the author selected: "word" for words
+// inside a sentence, which stays the sentence to rewrite, and "sentence" for a longer range,
+// which is then rewritten as it is by either choice. Where there is no text, the ranges are
+// empty and only writing at the caret applies.
 export type Selection = {
   lang: Lang;
   start: number;
   end: number;
   wordStart: number;
   wordEnd: number;
+  at: number;
   prefers?: Mode;
 };
 function sentenceAt(text: string, lang: Lang, pos: number): [number, number] | null {
@@ -150,8 +154,9 @@ function sentenceAt(text: string, lang: Lang, pos: number): [number, number] | n
   // The blank after a sentence belongs to it.
   return spans.findLast(([start]) => start <= pos) ?? spans[0] ?? null;
 }
-export function locate(text: string, lang: Lang, anchor: number, end: number): Selection | null {
-  if (!text.trim()) return null;
+export function locate(text: string, lang: Lang, anchor: number, end: number): Selection {
+  const nothing = { lang, start: anchor, end: anchor, wordStart: anchor, wordEnd: anchor };
+  if (!text.trim()) return { ...nothing, at: anchor };
   const pos = Math.min(anchor, text.length - 1);
   const sentence = sentenceAt(text, lang, pos);
   const words = new Intl.Segmenter(lang, { granularity: "word" }).segment(text);
@@ -160,26 +165,36 @@ export function locate(text: string, lang: Lang, anchor: number, end: number): S
     const picked = text.slice(anchor, end);
     const start = anchor + picked.length - picked.trimStart().length;
     const stop = start + picked.trim().length;
-    if (stop === start) return null;
+    if (stop === start) return { ...nothing, at: anchor };
     // A double-click or a short drag picks words inside a sentence: the sentence rewrite
     // still means the whole sentence. Only a range as long as a sentence, or reaching out
     // of one, replaces the detected sentence.
     const inside = sentence && start >= sentence[0] && stop <= sentence[1];
     if (inside && (stop - start) * 2 < sentence[1] - sentence[0]) {
       const last = words.containing(stop - 1);
+      const wordEnd = last ? last.index + last.segment.length : stop;
       return {
         lang,
         start: sentence[0],
         end: sentence[1],
         // Whole words, also when the drag began or ended inside one.
         wordStart: words.containing(start)?.index ?? start,
-        wordEnd: last ? last.index + last.segment.length : stop,
+        wordEnd,
+        at: wordEnd,
         prefers: "word",
       };
     }
-    return { lang, start, end: stop, wordStart: start, wordEnd: stop, prefers: "sentence" };
+    return {
+      lang,
+      start,
+      end: stop,
+      wordStart: start,
+      wordEnd: stop,
+      at: stop,
+      prefers: "sentence",
+    };
   }
-  if (!sentence) return null;
+  if (!sentence) return { ...nothing, at: anchor };
   const word = words.containing(pos);
   const wordStart = word?.index ?? pos;
   return {
@@ -188,6 +203,7 @@ export function locate(text: string, lang: Lang, anchor: number, end: number): S
     end: sentence[1],
     wordStart,
     wordEnd: wordStart + (word?.isWordLike ? word.segment.length : 0),
+    at: anchor,
   };
 }
 
@@ -217,15 +233,16 @@ export async function requestModels(signal: AbortSignal) {
   return (await call("/api/models", { signal })).models as ModelChoice[];
 }
 export async function requestAI(
-  operation: "translate" | Mode,
+  operation: "translate" | Mode | "insert",
   lang: Lang,
   text: string,
   selection: string,
   settings: Settings,
   signal: AbortSignal,
   // `paragraphs` and `reference`: translate only these pieces of `text`, consistent with the
-  // existing translation; `instruction` is the author's own direction for a rewrite; `revisions` gives the earlier text and translation of a piece that
-  // was edited. `offset`: where `selection` starts in `text`. `exclude`:
+  // existing translation; `revisions` gives the earlier text and translation of a piece that
+  // was edited. `instruction`: the author's own direction, for a rewrite or for new text.
+  // `offset`: where `selection` starts in `text`, or where new text goes. `exclude`:
   // candidates already shown, to get different ones.
   extra?: {
     instruction?: string;

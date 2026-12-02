@@ -32,9 +32,9 @@ function rangeOf(root: Node, start: number, end: number) {
 
 // Cut the text wherever a highlight starts or ends, and name what covers each piece:
 // the chosen target, the sentence and word near the pointer or the click, and changes.
-type Marks = { target: Range; near: Range[]; words: Range[]; changes: Range[] };
-function pieces(text: string, { target, near, words, changes }: Marks) {
-  const cuts = [...new Set([0, text.length, ...target, ...[near, words, changes].flat(2)])]
+type Marks = { target: Range; near: Range[]; words: Range[]; changes: Range[]; caret: number };
+function pieces(text: string, { target, near, words, changes, caret }: Marks) {
+  const cuts = [...new Set([0, text.length, caret, ...target, ...[near, words, changes].flat(2)])]
     .filter((n) => n <= text.length)
     .sort((a, b) => a - b);
   const within = (from: number, to: number) => (r: Range) => from >= r[0] && to <= r[1];
@@ -46,7 +46,12 @@ function pieces(text: string, { target, near, words, changes }: Marks) {
       words.some(inside) && "word",
       changes.some(inside) && "changed",
     ].filter(Boolean);
-    return { text: text.slice(from, to), target: inside(target), className: classes.join(" ") };
+    return {
+      from,
+      text: text.slice(from, to),
+      target: inside(target),
+      className: classes.join(" "),
+    };
   });
 }
 const spans = (s: Selection | null): [Range[], Range[]] =>
@@ -68,6 +73,8 @@ type Props = {
   // The character under the pointer, or null when it is over no text.
   point: (offset: number | null) => void;
   hover: Selection | null;
+  // Where new text is about to be written, shown as a bar; null for none.
+  insertAt: number | null;
   selected: Selection | null;
   changes: Range[];
   scrolled: () => void;
@@ -77,7 +84,7 @@ type Props = {
 };
 export function Pane(props: Props) {
   const { lang, text, select, change, blur, point, hover, selected, changes, scrolled } = props;
-  const { compose, mode, notify } = props;
+  const { compose, insertAt, mode, notify } = props;
   const ja = lang === "ja",
     title = ja ? "日本語" : "英語";
   const mirror = useRef<HTMLDivElement>(null);
@@ -137,7 +144,7 @@ export function Pane(props: Props) {
   }
   const [copied, setCopied] = useState(false);
   const target: Range =
-    selected && mode
+    selected && mode && mode !== "generate"
       ? mode === "word"
         ? [selected.wordStart, selected.wordEnd]
         : [selected.start, selected.end]
@@ -149,7 +156,9 @@ export function Pane(props: Props) {
     near: [...nearHover, ...nearPicked],
     words: [...wordHover, ...wordPicked],
     changes,
+    caret: insertAt ?? 0,
   };
+  const bar = <span key="bar" className="insert-point" />;
   return (
     <section className="pane" aria-label={title + "ペイン"}>
       <header className="pane-head">
@@ -178,7 +187,8 @@ export function Pane(props: Props) {
       </header>
       <div className={"writing-surface " + lang} lang={lang}>
         <div ref={mirror} className="paper-text mirror" aria-hidden="true">
-          {pieces(text, marks).map((p, i) =>
+          {pieces(text, marks).flatMap((p, i) => [
+            p.from === insertAt && bar,
             p.target ? (
               <mark key={i} className={p.className || undefined}>
                 {p.text}
@@ -190,7 +200,8 @@ export function Pane(props: Props) {
             ) : (
               p.text
             ),
-          )}
+          ])}
+          {insertAt !== null && insertAt >= text.length && bar}
           {"\n"}
         </div>
         <textarea
