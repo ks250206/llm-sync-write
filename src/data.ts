@@ -88,13 +88,6 @@ const wordAlternatives = [
   ["アプローチ", "technique"],
   ["手立て", "means"],
 ];
-export const initialRange: Selection = {
-  lang: "ja" as Lang,
-  start: initialDraft.ja.indexOf(pairs[1][0]),
-  end: initialDraft.ja.indexOf(pairs[1][0]) + pairs[1][0].length,
-  wordStart: initialDraft.ja.indexOf("手法"),
-  wordEnd: initialDraft.ja.indexOf("手法") + 2,
-};
 
 export function sampleOptions(lang: Lang, mode: Mode, text: string): Option[] | undefined {
   const i = lang === "ja" ? 0 : 1;

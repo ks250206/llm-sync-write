@@ -4,7 +4,6 @@ import {
   Highlighter,
   History,
   ArrowLeftRight,
-  ArrowRight,
   BookOpen,
   Check,
   ChevronDown,
@@ -12,21 +11,15 @@ import {
   CloudCheck,
   Cpu,
   FileText,
-  Lightbulb,
   LoaderCircle,
   Pencil,
-  Plus,
   RefreshCw,
   Settings2,
   Sparkles,
-  TextCursorInput,
-  WholeWord,
   Zap,
 } from "lucide-react";
 import {
   AIError,
-  initialDraft,
-  initialRange,
   locate,
   opposite,
   requestAI,
@@ -39,7 +32,8 @@ import {
   type Selection,
 } from "./data";
 import { Dialog, Preferences } from "./Dialog";
-import { Pane, type PaneHandle } from "./Pane";
+import { AssistMenu } from "./AssistMenu";
+import { Pane, type PaneHandle, type Spot } from "./Pane";
 import { changedRanges, paragraphSpans, planSync } from "./paragraphs";
 
 import { defaultStyle, type Settings } from "./settings";
@@ -67,10 +61,14 @@ export default function App() {
   const [snapshots, setSnapshots] = useState(initial.snapshots);
   const [beforeImport, setBeforeImport] = useState<Project | null>(null);
   const [dialog, setDialog] = useState<"settings" | "help" | "files" | "history" | null>(null);
-  const [mode, setMode] = useState<Mode>("sentence");
-  const [sel, setSel] = useState<Selection | null>(() =>
-    draft.ja === initialDraft.ja ? initialRange : null,
-  );
+  // The clicked sentence and word, where the rewrite menu opens, and the rewrite chosen in it.
+  const [sel, setSel] = useState<Selection | null>(null);
+  const [spot, setSpot] = useState<Spot | null>(null);
+  const [mode, setMode] = useState<Mode | null>(null);
+  // The sentence and word under the pointer.
+  const [hover, setHover] = useState<Selection | null>(null);
+  // The draft before the last applied candidate, and the text that candidate produced.
+  const [applied, setApplied] = useState<{ before: Draft; lang: Lang; text: string } | null>(null);
   const [options, setOptions] = useState<Option[]>([]);
   const [assistState, setAssistState] = useState("");
   const [attempt, retryAssist] = useState(0);
@@ -116,12 +114,33 @@ export default function App() {
     }
   }, [toast]);
   useEffect(() => () => translation.current?.abort(), []);
+  // The rewrite menu closes on Escape, on a click outside it and the manuscript, and when
+  // the window moves under it.
+  const menuOpen = !!sel;
+  useEffect(() => {
+    if (!menuOpen) return;
+    const away = (e: Event) => {
+      const at = e.target as Element | null;
+      if (!at?.closest?.(".assist-menu, textarea.paper-text")) closeMenu();
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && closeMenu();
+    window.addEventListener("mousedown", away);
+    window.addEventListener("keydown", key);
+    window.addEventListener("resize", closeMenu);
+    window.addEventListener("scroll", closeMenu);
+    return () => {
+      window.removeEventListener("mousedown", away);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("scroll", closeMenu);
+    };
+  }, [menuOpen]);
   useEffect(() => {
     setOptions([]);
     setAssistState("");
     moreRequest.current?.abort();
     setMoreState("");
-    if (!lang || !selected.trim()) return;
+    if (!lang || !mode || !selected.trim()) return;
     const demo = defaultStyle(settings) && sampleOptions(lang, mode, selected);
     if (demo) {
       setOptions(demo);
@@ -297,14 +316,35 @@ export default function App() {
     scripted.current[to] = performance.now() + 250;
     target.scrollBy(b.top - top);
   }
-  function choose(lang: Lang, anchor: number, focus: number) {
-    const target = locate(current.current[lang], lang, anchor, focus);
-    setSel(target);
+  // A click, or Alt+Enter, opens the rewrite menu at that sentence. A dragged range is taken
+  // as it is. Moving the caret with the keys only keeps the other pane alongside.
+  function choose(lang: Lang, anchor: number, focus: number, menu: boolean) {
     follow(lang, anchor);
-    if (target?.prefers) setMode(target.prefers);
+    if (!menu) return;
+    const target = locate(current.current[lang], lang, anchor, focus);
+    const pane = panes.current[lang];
+    setSel(target);
+    setMode(null);
+    setSpot(target && pane ? pane.spot(target.prefers ? target.start : anchor, target.end) : null);
+  }
+  function closeMenu() {
+    setSel(null);
+    setMode(null);
+  }
+  function point(lang: Lang, offset: number | null) {
+    const next = offset === null ? null : locate(current.current[lang], lang, offset, offset);
+    setHover((now) =>
+      now?.lang === next?.lang &&
+      now?.start === next?.start &&
+      now?.end === next?.end &&
+      now?.wordStart === next?.wordStart &&
+      now?.wordEnd === next?.wordEnd
+        ? now
+        : next,
+    );
   }
   async function more() {
-    if (!lang || !selected) return;
+    if (!lang || !mode || !selected) return;
     const controller = new AbortController();
     moreRequest.current = controller;
     setMoreState("loading");
@@ -337,9 +377,18 @@ export default function App() {
       setToast("候補を適用すると 32,000 文字を超えます。");
       return;
     }
+    setApplied({ before: current.current, lang: sel.lang, text: replaced });
     edit(sel.lang, replaced, "候補の適用前");
     void sync(sel.lang);
     setToast("候補を原稿に反映しました");
+  }
+  // Puts both panes back as they were before the last applied candidate.
+  function undoApply() {
+    if (!applied) return;
+    stopPending();
+    update(applied.before);
+    setApplied(null);
+    setToast("書き換えを元に戻しました");
   }
   const conflict = draft.dirty.length > 1;
   const status = syncing
@@ -482,13 +531,17 @@ export default function App() {
                 ref={(handle) => {
                   panes.current[l] = handle;
                 }}
-                select={(a, b) => choose(l, a, b)}
+                select={(a, b, menu) => choose(l, a, b, menu)}
+                point={(offset) => point(l, offset)}
+                hover={hover?.lang === l ? hover : null}
                 change={(s, caret) => {
                   edit(l, s);
                   // Measure once the new text is laid out.
                   requestAnimationFrame(() => follow(l, caret));
                 }}
                 scrolled={() => {
+                  // The menu is placed in the window, so it cannot stay with scrolled text.
+                  if (sel?.lang === l) closeMenu();
                   if (performance.now() > scripted.current[l]) follow(l);
                 }}
                 blur={() => void sync(l)}
@@ -500,90 +553,6 @@ export default function App() {
             ))}
             <span className="bridge" aria-hidden="true">
               <ArrowLeftRight size={16} />
-            </span>
-          </div>
-        </section>
-        <section className="assistant">
-          <div className="assist-head">
-            <div className="section-title">
-              <span className="spark-box">
-                <Sparkles size={19} />
-              </span>
-              <h2>表現アシスト</h2>
-            </div>
-            <div className="tabs" aria-label="提案の種類">
-              {(["sentence", "word"] as const).map((m) => (
-                <button key={m} aria-pressed={m === mode} onClick={() => setMode(m)}>
-                  {m === "sentence" ? <TextCursorInput size={15} /> : <WholeWord size={16} />}
-                  {m === "sentence" ? "文の言い換え" : "単語候補"}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="assist-body">
-            <div className="selection-line">
-              <span>{mode === "word" ? "選択した単語" : "選択中の文"}</span>
-              <p>
-                {selected ||
-                  (mode === "word"
-                    ? "原稿内の単語を選択してください。"
-                    : "原稿内の文をクリックしてください。")}
-              </p>
-            </div>
-            {options.length > 0 ? (
-              <>
-                <div className="candidate-grid">
-                  {options.map((o, i) => (
-                    <button
-                      key={i}
-                      className="candidate"
-                      onClick={() => apply(o)}
-                      title="この候補を適用"
-                    >
-                      <span className="candidate-top">
-                        <span className="candidate-label">{o.label}</span>
-                        <ArrowRight size={15} />
-                      </span>
-                      <span lang={sel?.lang}>{o.text}</span>
-                    </button>
-                  ))}
-                </div>
-                {moreState && moreState !== "loading" && (
-                  <div className="assist-message" role="alert">
-                    {moreState}
-                  </div>
-                )}
-                {options.length < maxOptions && (
-                  <button
-                    className="outline-button more-button"
-                    disabled={moreState === "loading"}
-                    onClick={() => void more()}
-                  >
-                    {moreState === "loading" ? (
-                      <LoaderCircle size={14} className="spin" />
-                    ) : (
-                      <Plus size={14} />
-                    )}
-                    {moreState === "loading" ? "候補を生成中…" : "もっと候補を出す"}
-                  </button>
-                )}
-              </>
-            ) : assistState === "loading" ? (
-              <div role="status" className="assist-message">
-                <LoaderCircle size={18} className="spin" />
-                候補を生成中…
-              </div>
-            ) : assistState ? (
-              <div className="assist-message" role="alert">
-                {assistState}
-                <button onClick={() => retryAssist((n) => n + 1)}>再試行</button>
-              </div>
-            ) : null}
-          </div>
-          <div className="assist-hint">
-            <Lightbulb size={15} />
-            <span>
-              文をクリックすると言い換えを、単語を選択すると類語を提案します。文の範囲がずれたときは、ドラッグで選び直せます。
             </span>
           </div>
         </section>
@@ -664,7 +633,8 @@ export default function App() {
               表現を推敲
             </h3>
             <p>
-              文をクリックして言い換え候補を表示します。単語をドラッグで選ぶと単語候補に切り替わります。文の範囲がずれたときは、ドラッグで選び直した範囲をそのまま使います。「もっと候補を出す」で別の候補を追加できます。候補をクリックすると原稿に適用し、訳を更新します。
+              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」のメニューが出て、選ぶと候補のリストを表示します。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、メニュー左端の矢印で直前の書き換えを元に戻せます。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
+              Alt＋Enter でメニューを開けます。
             </p>
             <h3>
               <Zap size={17} />
@@ -684,6 +654,24 @@ export default function App() {
             </p>
           </div>
         </Dialog>
+      )}
+      {sel && spot && (
+        <AssistMenu
+          spot={spot}
+          lang={sel.lang}
+          mode={mode}
+          pick={setMode}
+          hasWord={sel.wordEnd > sel.wordStart}
+          options={options}
+          state={assistState}
+          moreState={moreState}
+          canMore={options.length > 0 && options.length < maxOptions}
+          retry={() => retryAssist((n) => n + 1)}
+          more={() => void more()}
+          apply={apply}
+          undo={applied && draft[applied.lang] === applied.text ? undoApply : null}
+          close={closeMenu}
+        />
       )}
       {toast && (
         <div className="toast" role="status">

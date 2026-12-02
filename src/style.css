@@ -168,11 +168,7 @@ p {
 .document-name,
 .document-actions,
 .title-button,
-.section-title,
-.assist-head,
 .candidate-top,
-.selection-line,
-.assist-hint,
 .workspace-foot,
 .workspace-foot > * {
   display: flex;
@@ -203,8 +199,7 @@ p {
   text-align: left;
   min-width: 0;
 }
-.title-button h2,
-.section-title h2 {
+.title-button h2 {
   font-size: 19px;
   line-height: 1.5;
   letter-spacing: 0.025em;
@@ -263,8 +258,7 @@ p {
   grid-template-columns: 1fr 1fr;
   gap: 18px;
 }
-.pane,
-.assistant {
+.pane {
   border: 1px solid var(--border);
   background: #fff;
   border-radius: 11px;
@@ -324,8 +318,8 @@ p {
 }
 .writing-surface {
   position: relative;
-  /* Grows with the window: the header, both panes and the assistant fill one screen. */
-  height: clamp(320px, calc(100dvh - 500px), 880px);
+  /* Grows with the window: the header and both panes fill one screen. */
+  height: clamp(320px, calc(100dvh - 300px), 1200px);
 }
 .paper-text {
   display: block;
@@ -377,6 +371,16 @@ textarea.paper-text::placeholder {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
+/* The sentence under the pointer or the click, and the word in it. */
+.mirror .near {
+  background: #e7edfa;
+  border-radius: 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.mirror .word {
+  color: #1d5fd1;
+}
 .mirror .changed {
   color: #0d7a5f;
   text-decoration: underline;
@@ -410,29 +414,6 @@ textarea.paper-text::placeholder {
 .pane-foot span:last-child {
   font-variant-numeric: tabular-nums;
 }
-.assistant {
-  margin-top: 20px;
-}
-.assist-head {
-  padding: 16px 21px 0;
-  justify-content: space-between;
-  gap: 12px;
-}
-.section-title {
-  gap: 9px;
-}
-.section-title h2 {
-  font-size: 17px;
-}
-.spark-box {
-  height: 31px;
-  width: 31px;
-  background: #e9eef9;
-  color: var(--blue);
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-}
 .tabs {
   display: flex;
   gap: 2px;
@@ -457,35 +438,6 @@ textarea.paper-text::placeholder {
   border-color: #dae0eb;
   box-shadow: 0 1px 3px #14244a12;
   font-weight: 600;
-}
-.assist-body {
-  padding: 14px 21px 15px;
-}
-.selection-line {
-  gap: 10px;
-  min-height: 22px;
-  margin-bottom: 12px;
-  font-size: 12px;
-  line-height: 1.6;
-}
-.selection-line > span {
-  font-size: 10px;
-  white-space: nowrap;
-  color: #52617a;
-  font-weight: 600;
-  border-left: 3px solid #7f96c2;
-  padding-left: 7px;
-}
-.selection-line p {
-  color: #4c5971;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.candidate-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
 }
 .candidate {
   display: flex;
@@ -518,19 +470,6 @@ textarea.paper-text::placeholder {
   background: #eaf0fa;
   color: #3e5688;
   padding: 2px 7px;
-}
-.assist-hint {
-  gap: 7px;
-  background: #f8f9fc;
-  color: #59667c;
-  font-size: 11px;
-  line-height: 1.6;
-  padding: 9px 21px;
-  border-top: 1px solid #e9ecf2;
-}
-.assist-hint svg {
-  color: #5e739c;
-  flex: none;
 }
 .workspace-foot {
   justify-content: space-between;
@@ -682,8 +621,64 @@ dialog::backdrop {
   gap: 6px;
   align-items: flex-start;
 }
+/* The rewrite menu sits above the clicked text and its candidates below, in the window. */
+.assist-bar,
+.assist-list {
+  position: fixed;
+  z-index: 2;
+  background: #fff;
+  border: 1px solid #d5dcea;
+  border-radius: 9px;
+  box-shadow: 0 6px 24px #14244a26;
+}
+.assist-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  transform: translateY(-100%);
+  white-space: nowrap;
+}
+.assist-bar button {
+  padding: 6px 11px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #2a3449;
+}
+.assist-bar button:hover:not(:disabled),
+.assist-bar button[aria-pressed="true"] {
+  background: #eaf0fb;
+  color: var(--blue);
+}
+.assist-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.assist-bar .icon-button {
+  padding: 6px 7px;
+  display: grid;
+}
+.assist-list {
+  width: min(520px, calc(100vw - 24px));
+  padding: 8px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.assist-list .candidate {
+  padding: 9px 12px 10px;
+  gap: 4px;
+  flex: none;
+}
+.assist-list .assist-message {
+  min-height: 0;
+  padding: 8px 6px;
+}
 .more-button {
-  margin-top: 12px;
+  align-self: flex-start;
+  flex: none;
 }
 .model-facts {
   padding: 9px 12px;
@@ -854,7 +849,7 @@ dialog::backdrop {
     font-size: 14px;
   }
   .writing-surface {
-    height: clamp(285px, calc(100dvh - 400px), 880px);
+    height: clamp(285px, calc(100dvh - 250px), 1200px);
   }
   .pane-foot {
     padding: 5px 8px;
@@ -873,27 +868,6 @@ dialog::backdrop {
   .bridge svg {
     width: 12px;
   }
-  .assistant {
-    margin-top: 13px;
-  }
-  .assist-head {
-    padding: 12px 12px 0;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-  .section-title {
-    gap: 6px;
-  }
-  .section-title h2 {
-    font-size: 14px;
-  }
-  .spark-box {
-    width: 26px;
-    height: 26px;
-  }
-  .spark-box svg {
-    width: 15px;
-  }
   .tabs button {
     padding: 4px 6px;
     font-size: 10px;
@@ -902,24 +876,9 @@ dialog::backdrop {
   .tabs svg {
     width: 12px;
   }
-  .assist-body {
-    padding: 10px 12px;
-  }
-  .selection-line {
-    gap: 5px;
-    font-size: 11px;
-  }
-  .candidate-grid {
-    grid-template-columns: 1fr;
-    gap: 6px;
-  }
   .candidate {
     padding: 9px 11px;
     gap: 6px;
-  }
-  .assist-hint {
-    padding: 8px 12px;
-    font-size: 10px;
   }
   .workspace-foot {
     font-size: 9px;
