@@ -393,7 +393,8 @@ p {
 }
 .writing-surface {
   position: relative;
-  height: 223px;
+  /* Grows with the window: the document bar, both panes and the assistant fill one screen. */
+  height: clamp(320px, calc(100dvh - 440px), 880px);
 }
 .paper-text {
   display: block;
@@ -768,9 +769,6 @@ dialog::backdrop {
   z-index: 3;
 }
 @media (min-width: 1500px) {
-  .writing-surface {
-    height: 248px;
-  }
   .workspace {
     padding-top: 32px;
   }
@@ -779,9 +777,6 @@ dialog::backdrop {
   }
 }
 @media (max-width: 1050px) {
-  .writing-surface {
-    height: 265px;
-  }
   .hero {
     min-height: 149px;
   }
@@ -916,7 +911,7 @@ dialog::backdrop {
     font-size: 14px;
   }
   .writing-surface {
-    height: 285px;
+    height: clamp(285px, calc(100dvh - 400px), 880px);
   }
   .pane-foot {
     padding: 5px 8px;
