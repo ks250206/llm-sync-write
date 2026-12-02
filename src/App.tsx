@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   FolderOpen,
+  Highlighter,
   History,
   ArrowLeftRight,
-  ArrowRight,
   BookOpen,
   Check,
   ChevronDown,
@@ -11,20 +11,15 @@ import {
   CloudCheck,
   Cpu,
   FileText,
-  Lightbulb,
   LoaderCircle,
   Pencil,
   RefreshCw,
   Settings2,
   Sparkles,
-  TextCursorInput,
-  WholeWord,
   Zap,
 } from "lucide-react";
 import {
   AIError,
-  initialDraft,
-  initialRange,
   locate,
   opposite,
   requestAI,
@@ -36,10 +31,10 @@ import {
   type Option,
   type Selection,
 } from "./data";
-import { Wave } from "./Wave";
 import { Dialog, Preferences } from "./Dialog";
-import { Pane } from "./Pane";
-import { planSync } from "./paragraphs";
+import { AssistMenu } from "./AssistMenu";
+import { Pane, type PaneHandle, type Spot } from "./Pane";
+import { changedRanges, paragraphSpans, planSync } from "./paragraphs";
 
 import { defaultStyle, type Settings } from "./settings";
 import {
@@ -54,6 +49,10 @@ import {
 import { FilesDialog, HistoryDialog } from "./ProjectDialogs";
 
 const language = (l: Lang) => (l === "ja" ? "日本語" : "英語");
+// The bridge accepts this many shown candidates when asked for different ones.
+const maxOptions = 30;
+// And this many pieces of text in one partial translation.
+const maxJobs = 200;
 export default function App() {
   const [initial] = useState(loadProject);
   const [draft, setDraft] = useState(initial.draft);
@@ -62,19 +61,40 @@ export default function App() {
   const [snapshots, setSnapshots] = useState(initial.snapshots);
   const [beforeImport, setBeforeImport] = useState<Project | null>(null);
   const [dialog, setDialog] = useState<"settings" | "help" | "files" | "history" | null>(null);
-  const [mode, setMode] = useState<Mode>("sentence");
-  const [sel, setSel] = useState<Selection | null>(() =>
-    draft.ja === initialDraft.ja ? initialRange : null,
-  );
+  // The clicked sentence and word, where the rewrite menu opens, and the rewrite chosen in it.
+  const [sel, setSel] = useState<Selection | null>(null);
+  const [spot, setSpot] = useState<Spot | null>(null);
+  const [mode, setMode] = useState<Mode | null>(null);
+  // The sentence and word under the pointer.
+  const [hover, setHover] = useState<Selection | null>(null);
+  // The draft before the last applied candidate, and the text that candidate produced.
+  const [applied, setApplied] = useState<{ before: Draft; lang: Lang; text: string } | null>(null);
   const [options, setOptions] = useState<Option[]>([]);
   const [assistState, setAssistState] = useState("");
   const [attempt, retryAssist] = useState(0);
+  // Further candidates for the same selection: "", "loading", or an error message.
+  const [moreState, setMoreState] = useState("");
+  const moreRequest = useRef<AbortController | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState("");
   const [saveError, setSaveError] = useState(false);
   const [toast, setToast] = useState("");
   const [renaming, setRenaming] = useState(false);
+  const [marking, setMarking] = useState(true);
+  // What the last sync wrote into each pane. A pane with unsynced edits holds the author's
+  // own typing, which is not marked.
+  const { base, ja, en, dirty } = draft;
+  const changes = useMemo(() => {
+    const written = (l: Lang, now: string) =>
+      marking && base && !dirty.includes(l) ? changedRanges(base[l], now, l) : [];
+    return { ja: written("ja", ja), en: written("en", en) };
+  }, [marking, base, dirty, ja, en]);
   const translation = useRef<AbortController | null>(null);
+  const idle = useRef(0);
+  const composing = useRef(false);
+  const panes = useRef<Record<Lang, PaneHandle | null>>({ ja: null, en: null });
+  // Until when each pane's scrolling is our own doing, not the author's.
+  const scripted = useRef({ ja: 0, en: 0 });
   const start = sel?.[mode === "word" ? "wordStart" : "start"] ?? 0;
   const end = sel?.[mode === "word" ? "wordEnd" : "end"] ?? 0;
   const lang = sel?.lang;
@@ -95,11 +115,40 @@ export default function App() {
       return () => clearTimeout(id);
     }
   }, [toast]);
-  useEffect(() => () => translation.current?.abort(), []);
+  useEffect(
+    () => () => {
+      translation.current?.abort();
+      clearTimeout(idle.current);
+    },
+    [],
+  );
+  // The rewrite menu closes on Escape, on a click outside it and the manuscript, and when
+  // the window moves under it.
+  const menuOpen = !!sel;
+  useEffect(() => {
+    if (!menuOpen) return;
+    const away = (e: Event) => {
+      const at = e.target as Element | null;
+      if (!at?.closest?.(".assist-menu, textarea.paper-text")) closeMenu();
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && closeMenu();
+    window.addEventListener("mousedown", away);
+    window.addEventListener("keydown", key);
+    window.addEventListener("resize", closeMenu);
+    window.addEventListener("scroll", closeMenu);
+    return () => {
+      window.removeEventListener("mousedown", away);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("scroll", closeMenu);
+    };
+  }, [menuOpen]);
   useEffect(() => {
     setOptions([]);
     setAssistState("");
-    if (!lang || !selected.trim()) return;
+    moreRequest.current?.abort();
+    setMoreState("");
+    if (!lang || !mode || !selected.trim()) return;
     const demo = defaultStyle(settings) && sampleOptions(lang, mode, selected);
     if (demo) {
       setOptions(demo);
@@ -109,7 +158,9 @@ export default function App() {
     setAssistState("loading");
     const timer = setTimeout(async () => {
       try {
-        const result = await requestAI(mode, lang, context, selected, settings, controller.signal);
+        const result = await requestAI(mode, lang, context, selected, settings, controller.signal, {
+          offset: start,
+        });
         if (!controller.signal.aborted) {
           setOptions(result.options);
           setAssistState("");
@@ -169,32 +220,49 @@ export default function App() {
       ...d,
       [lang]: value,
       dirty: [...new Set([...d.dirty, lang])],
-      // The first edit after a sync records the matching pair, to find what changed later.
+      // The first edit after a sync records the matching pair, to find what changes from here.
       base: d.dirty.length ? d.base : { ja: d.ja, en: d.en },
     });
   }
-  // Translate the paragraphs that changed since the panes last matched, or the whole text
-  // when the pair cannot be aligned by paragraph.
-  async function translate(d: Draft, lang: Lang, preferences: Settings, signal: AbortSignal) {
+  // Translate the sentences and paragraphs that changed since the panes last matched, or the
+  // whole text when there is no earlier translation to build on.
+  async function translate(
+    d: Draft,
+    lang: Lang,
+    preferences: Settings,
+    signal: AbortSignal,
+    whole: boolean,
+  ) {
     const source = d[lang];
     const sample = defaultStyle(preferences) ? sampleTranslation(lang, source) : undefined;
     if (sample !== undefined || !source.trim()) return sample ?? "";
     const reference = d.base?.[opposite(lang)];
-    const plan = d.base && planSync(d.base[lang], d.base[opposite(lang)], source);
-    if (plan && !plan.changed.length) return plan.merge([]);
-    if (plan && reference !== undefined) {
+    const plan = !whole && d.base && planSync(d.base[lang], d.base[opposite(lang)], source, lang);
+    if (plan && !plan.jobs.length) return plan.merge([]);
+    if (plan && plan.jobs.length <= maxJobs && reference !== undefined) {
       try {
-        const partial = { paragraphs: plan.changed, reference };
+        const partial = {
+          paragraphs: plan.jobs.map((j) => j.text),
+          revisions: plan.jobs.map((j) =>
+            j.before === undefined ? null : { before: j.before, translation: j.translation },
+          ),
+          reference,
+        };
         const result = await requestAI("translate", lang, source, "", preferences, signal, partial);
         return plan.merge(result.paragraphs);
       } catch (err) {
-        // An answer with the wrong number of paragraphs: translate the whole text instead.
+        // An answer with the wrong number of pieces: translate the whole text instead.
         if (signal.aborted || !(err instanceof AIError) || err.code !== "output") throw err;
       }
     }
     return (await requestAI("translate", lang, source, "", preferences, signal)).text;
   }
-  async function sync(lang: Lang, resolveConflict = false, preferences: Settings = settings) {
+  async function sync(
+    lang: Lang,
+    resolveConflict = false,
+    preferences: Settings = settings,
+    whole = false,
+  ) {
     const d = current.current;
     if (resolveConflict && d.dirty.length > 1) remember("同期元の選択前");
     if (!d.dirty.includes(lang) || (d.dirty.length > 1 && !resolveConflict)) return;
@@ -204,13 +272,21 @@ export default function App() {
     setSyncError("");
     setSyncing(true);
     try {
-      const text = await translate(d, lang, preferences, controller.signal);
+      const text = await translate(d, lang, preferences, controller.signal, whole);
       if (controller.signal.aborted) return;
       if (text.length > 32000)
         throw new Error(
           "翻訳結果が 1 ペインの上限 32,000 文字を超えました。原稿を分割してください。",
         );
-      update({ ...current.current, [opposite(lang)]: text, dirty: [], base: undefined });
+      // `base` keeps the translation as it was, so its pane shows what this sync wrote. The
+      // source side is brought up to date: the author's own edits are not marked.
+      const now = current.current;
+      update({
+        ...now,
+        [opposite(lang)]: text,
+        dirty: [],
+        base: now.base && { ...now.base, [lang]: now[lang] },
+      });
       setSel((previous) => (previous?.lang === opposite(lang) ? null : previous));
     } catch (err) {
       if (!controller.signal.aborted)
@@ -219,10 +295,100 @@ export default function App() {
       if (translation.current === controller) setSyncing(false);
     }
   }
-  function choose(lang: Lang, anchor: number, focus: number) {
+  // Keep the facing paragraph in sight: when the paragraph at the caret, or at the top of
+  // the view, has its counterpart scrolled out of the other pane, bring that into view.
+  function follow(from: Lang, caret?: number) {
+    const to = opposite(from);
+    const source = panes.current[from];
+    const target = panes.current[to];
+    const here = paragraphSpans(current.current[from]);
+    const there = paragraphSpans(current.current[to]);
+    if (!source || !target || !here.length || here.length !== there.length) return;
+    const k =
+      caret === undefined
+        ? here.findIndex((span) => source.measure(...span).bottom > 24)
+        : Math.max(
+            0,
+            here.findLastIndex(([start]) => start <= caret),
+          );
+    if (k < 0) return;
+    const a = source.measure(...here[k]);
+    const b = target.measure(...there[k]);
+    const size = b.bottom - b.top;
+    const hidden =
+      size <= b.height ? b.top < 0 || b.bottom > b.height : b.bottom <= 0 || b.top >= b.height;
+    if (!hidden) return;
+    // Line it up with its source where it fits, else show its start.
+    const edge = 16;
+    const top = Math.max(edge, Math.min(a.top, b.height - size - edge));
+    scripted.current[to] = performance.now() + 250;
+    target.scrollBy(b.top - top);
+  }
+  // Sync once typing has paused for the time set in the settings. Text still being composed
+  // by an input method is not final, so the wait starts over when the composition ends.
+  function syncWhenIdle(lang: Lang) {
+    clearTimeout(idle.current);
+    if (!settings.idle) return;
+    idle.current = window.setTimeout(() => {
+      if (!composing.current) void sync(lang);
+    }, settings.idle * 1000);
+  }
+  // A click, or Alt+Enter, opens the rewrite menu at that sentence. A dragged range is taken
+  // as it is. Moving the caret with the keys only keeps the other pane alongside.
+  function choose(lang: Lang, anchor: number, focus: number, menu: boolean) {
+    follow(lang, anchor);
+    if (!menu) return;
     const target = locate(current.current[lang], lang, anchor, focus);
+    const pane = panes.current[lang];
     setSel(target);
-    if (focus > anchor) setMode("word");
+    setMode(null);
+    // The menu opens at the click, or at the start of a selected range.
+    const from = target?.prefers ? target.wordStart : anchor;
+    const upTo = target?.prefers === "word" ? target.wordEnd : (target?.end ?? anchor);
+    setSpot(target && pane ? pane.spot(from, upTo) : null);
+  }
+  function closeMenu() {
+    setSel(null);
+    setMode(null);
+  }
+  function point(lang: Lang, offset: number | null) {
+    const next = offset === null ? null : locate(current.current[lang], lang, offset, offset);
+    setHover((now) =>
+      now?.lang === next?.lang &&
+      now?.start === next?.start &&
+      now?.end === next?.end &&
+      now?.wordStart === next?.wordStart &&
+      now?.wordEnd === next?.wordEnd
+        ? now
+        : next,
+    );
+  }
+  async function more() {
+    if (!lang || !mode || !selected) return;
+    const controller = new AbortController();
+    moreRequest.current = controller;
+    setMoreState("loading");
+    try {
+      const shown = { exclude: options.map((o) => o.text), offset: start };
+      const result = await requestAI(
+        mode,
+        lang,
+        context,
+        selected,
+        settings,
+        controller.signal,
+        shown,
+      );
+      if (controller.signal.aborted) return;
+      setOptions((prev) => [
+        ...prev,
+        ...result.options.filter((o) => !prev.some((p) => p.text === o.text)),
+      ]);
+      setMoreState("");
+    } catch (err) {
+      if (!controller.signal.aborted)
+        setMoreState(err instanceof Error ? err.message : "候補を取得できませんでした。");
+    }
   }
   function apply(option: Option) {
     if (!sel || !selected || current.current[sel.lang] !== context) return;
@@ -231,9 +397,18 @@ export default function App() {
       setToast("候補を適用すると 32,000 文字を超えます。");
       return;
     }
+    setApplied({ before: current.current, lang: sel.lang, text: replaced });
     edit(sel.lang, replaced, "候補の適用前");
     void sync(sel.lang);
     setToast("候補を原稿に反映しました");
+  }
+  // Puts both panes back as they were before the last applied candidate.
+  function undoApply() {
+    if (!applied) return;
+    stopPending();
+    update(applied.before);
+    setApplied(null);
+    setToast("書き換えを元に戻しました");
   }
   const conflict = draft.dirty.length > 1;
   const status = syncing
@@ -247,12 +422,12 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand">
+          <h1 className="brand">
             <span className="brand-mark">
               <BookOpen size={24} strokeWidth={2} />
             </span>
             <span>SyncWrite</span>
-          </div>
+          </h1>
           <span className="brand-divider" />
           <span className="app-description">論文執筆アシスタント</span>
           <nav className="top-actions">
@@ -273,19 +448,6 @@ export default function App() {
         </div>
       </header>
       <main className="workspace">
-        <section className="hero">
-          <div className="hero-content">
-            <div className="hero-pair">
-              <span className="live-dot" />
-              日本語 <ArrowLeftRight size={13} /> English
-            </div>
-            <h1>執筆ワークスペース</h1>
-            <p>日英の原稿を同期し、論文の表現を磨く。</p>
-          </div>
-          <div className="hero-graphic" aria-hidden="true">
-            <Wave />
-          </div>
-        </section>
         <section className="manuscript" aria-label="原稿エディター">
           <div className="document-bar">
             <div className="document-name">
@@ -335,6 +497,16 @@ export default function App() {
               </button>
               <button
                 className="outline-button"
+                aria-pressed={marking}
+                aria-label="変更箇所をハイライト"
+                title="前回の同期で訳が変わった箇所をハイライト"
+                onClick={() => setMarking((on) => !on)}
+              >
+                <Highlighter size={15} />
+                <span>変更箇所</span>
+              </button>
+              <button
+                className="outline-button"
                 aria-label="スナップショット"
                 title="スナップショット"
                 onClick={() => setDialog("history")}
@@ -376,10 +548,37 @@ export default function App() {
                 key={l}
                 lang={l}
                 text={draft[l]}
-                select={(a, b) => choose(l, a, b)}
-                change={(s) => edit(l, s)}
-                blur={() => void sync(l)}
+                ref={(handle) => {
+                  panes.current[l] = handle;
+                }}
+                select={(a, b, menu) => choose(l, a, b, menu)}
+                point={(offset) => point(l, offset)}
+                hover={hover?.lang === l ? hover : null}
+                change={(s, caret, pasted) => {
+                  edit(l, s);
+                  // Pasted text is complete as it is: translate it at once. Typed text waits
+                  // for a pause.
+                  if (pasted) void sync(l);
+                  else syncWhenIdle(l);
+                  // Measure once the new text is laid out.
+                  requestAnimationFrame(() => follow(l, caret));
+                }}
+                scrolled={() => {
+                  // The menu is placed in the window, so it cannot stay with scrolled text.
+                  if (sel?.lang === l) closeMenu();
+                  if (performance.now() > scripted.current[l]) follow(l);
+                }}
+                blur={() => {
+                  clearTimeout(idle.current);
+                  void sync(l);
+                }}
+                compose={(active) => {
+                  composing.current = active;
+                  if (active) clearTimeout(idle.current);
+                  else if (current.current.dirty.includes(l)) syncWhenIdle(l);
+                }}
                 selected={sel?.lang === l ? sel : null}
+                changes={changes[l]}
                 mode={mode}
                 notify={setToast}
               />
@@ -387,67 +586,6 @@ export default function App() {
             <span className="bridge" aria-hidden="true">
               <ArrowLeftRight size={16} />
             </span>
-          </div>
-        </section>
-        <section className="assistant">
-          <div className="assist-head">
-            <div className="section-title">
-              <span className="spark-box">
-                <Sparkles size={19} />
-              </span>
-              <h2>表現アシスト</h2>
-            </div>
-            <div className="tabs" aria-label="提案の種類">
-              {(["sentence", "word"] as const).map((m) => (
-                <button key={m} aria-pressed={m === mode} onClick={() => setMode(m)}>
-                  {m === "sentence" ? <TextCursorInput size={15} /> : <WholeWord size={16} />}
-                  {m === "sentence" ? "文の言い換え" : "単語候補"}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="assist-body">
-            <div className="selection-line">
-              <span>{mode === "word" ? "選択した単語" : "選択中の文"}</span>
-              <p>
-                {selected ||
-                  (mode === "word"
-                    ? "原稿内の単語を選択してください。"
-                    : "原稿内の文をクリックしてください。")}
-              </p>
-            </div>
-            {options.length > 0 ? (
-              <div className="candidate-grid">
-                {options.map((o, i) => (
-                  <button
-                    key={i}
-                    className="candidate"
-                    onClick={() => apply(o)}
-                    title="この候補を適用"
-                  >
-                    <span className="candidate-top">
-                      <span className="candidate-label">{o.label}</span>
-                      <ArrowRight size={15} />
-                    </span>
-                    <span lang={sel?.lang}>{o.text}</span>
-                  </button>
-                ))}
-              </div>
-            ) : assistState === "loading" ? (
-              <div role="status" className="assist-message">
-                <LoaderCircle size={18} className="spin" />
-                候補を生成中…
-              </div>
-            ) : assistState ? (
-              <div className="assist-message" role="alert">
-                {assistState}
-                <button onClick={() => retryAssist((n) => n + 1)}>再試行</button>
-              </div>
-            ) : null}
-          </div>
-          <div className="assist-hint">
-            <Lightbulb size={15} />
-            <span>文をクリックすると言い換えを、単語を選択すると類語を提案します。</span>
           </div>
         </section>
         <footer className="workspace-foot">
@@ -477,9 +615,13 @@ export default function App() {
             const d = current.current;
             if (regenerate && d.ja.trim() && !d.dirty.includes("en")) {
               remember("英文の再生成前");
-              // No base: regenerate every paragraph in the new style.
-              update({ ...d, dirty: ["ja"], base: undefined });
-              void sync("ja", false, s);
+              update({
+                ...d,
+                dirty: ["ja"],
+                base: d.dirty.length ? d.base : { ja: d.ja, en: d.en },
+              });
+              // Every paragraph is regenerated in the new style.
+              void sync("ja", false, s, true);
             } else if ((syncing || syncError) && d.dirty.length === 1) {
               // Opening this dialog blurs the pane and starts a sync; redo it with the new settings.
               void sync(d.dirty[0], false, s);
@@ -516,14 +658,16 @@ export default function App() {
               日英を同期
             </h3>
             <p>
-              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。段落は空行で区切ります。変更した段落だけを翻訳し、ほかの段落の訳は保ちます。両側を続けて編集した場合は、同期元を選べます。
+              どちらかのペインを編集すると反対側に翻訳されます。入力がしばらく止まったとき、入力欄の外をクリックしたとき、文章を貼り付けたときに翻訳を始めます。止まってから待つ秒数は「AI
+              設定」で変えられます。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で訳が変わった箇所は緑の文字と下線で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
             </p>
             <h3>
               <Sparkles size={17} />
               表現を推敲
             </h3>
             <p>
-              文をクリックして言い換え候補を表示します。単語をドラッグで選ぶと単語候補に切り替わります。候補をクリックすると原稿に適用し、訳を更新します。
+              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」のメニューが出て、選ぶと候補のリストを表示します。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、メニュー左端の矢印で直前の書き換えを元に戻せます。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
+              Alt＋Enter でメニューを開けます。
             </p>
             <h3>
               <Zap size={17} />
@@ -543,6 +687,24 @@ export default function App() {
             </p>
           </div>
         </Dialog>
+      )}
+      {sel && spot && (
+        <AssistMenu
+          spot={spot}
+          lang={sel.lang}
+          mode={mode}
+          pick={setMode}
+          hasWord={sel.wordEnd > sel.wordStart}
+          options={options}
+          state={assistState}
+          moreState={moreState}
+          canMore={options.length > 0 && options.length < maxOptions}
+          retry={() => retryAssist((n) => n + 1)}
+          more={() => void more()}
+          apply={apply}
+          undo={applied && draft[applied.lang] === applied.text ? undoApply : null}
+          close={closeMenu}
+        />
       )}
       {toast && (
         <div className="toast" role="status">

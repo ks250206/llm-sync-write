@@ -6,7 +6,14 @@ import { join, delimiter } from "node:path";
 import { tmpdir } from "node:os";
 import { cliArgs, generate, promptFor, validate, writingApi } from "./bridge.mjs";
 
-import { defaults as settings, readSettings, validModel } from "../src/settings.ts";
+import {
+  claudeModels,
+  codexModels,
+  defaults as settings,
+  efforts,
+  readSettings,
+  validModel,
+} from "../src/settings.ts";
 import { plainText } from "./plain.mjs";
 const body = { operation: "translate", lang: "ja", text: "研究原稿", settings };
 
@@ -15,21 +22,30 @@ test("validates models, per-provider effort and selected text before invoking a 
   for (const invalid of [
     { settings: { ...settings, model: "--help" } },
     { settings: { ...settings, provider: "constructor" } },
-    { settings: { ...settings, provider: "codex", effort: "max" } },
+    { settings: { ...settings, provider: "claude", effort: "ultra" } },
     { text: "x".repeat(32001) },
     { operation: "word", selection: "missing" },
     { settings: { ...settings, timeout: 5 } },
     { settings: { ...settings, timeout: 90.5 } },
+    { settings: { ...settings, idle: -1 } },
+    { settings: { ...settings, idle: 61 } },
+    { settings: { ...settings, idle: "2" } },
     { paragraphs: ["研究原稿"] },
     { paragraphs: ["別の段落"], reference: "" },
     { paragraphs: [], reference: "" },
     { operation: "word", selection: "研究", paragraphs: ["研究原稿"], reference: "" },
+    { exclude: ["manuscript"] },
+    { operation: "word", selection: "研究", exclude: [""] },
+    { operation: "word", selection: "研究", offset: 1 },
+    { operation: "word", selection: "研究", exclude: Array(31).fill("原稿") },
   ])
     assert.throws(() => validate({ ...body, ...invalid }));
   for (const model of ["", "gpt-5.5", "org/model:tag_1"]) assert.ok(validModel(model));
   for (const model of ["my model", "-x", "a".repeat(101)]) assert.ok(!validModel(model));
   validate({ ...body, paragraphs: ["研究原稿"], reference: "manuscript" });
-  const { timeout: _, ...older } = settings;
+  validate({ ...body, settings: { ...settings, idle: 0 } });
+  validate({ ...body, settings: { ...settings, idle: 1.5 } });
+  const { timeout: _, idle: __, ...older } = settings;
   assert.deepEqual(readSettings({ ...older, dialect: "UK" }), { ...settings, dialect: "UK" });
   assert.equal(readSettings({ ...settings, timeout: 0 }), null);
 });
@@ -60,19 +76,99 @@ test("all operations honour role, English variety, complexity and author instruc
   }
 });
 
-test("a paragraph request lists only the changed paragraphs beside the existing translation", () => {
-  const prompt = promptFor({
+test("a partial request lists only the changed pieces, with what each one revises", () => {
+  const request = {
     ...body,
-    text: "研究原稿\n\n第二段落",
-    paragraphs: ["第二段落"],
-    reference: "Manuscript",
-  });
-  assert.match(prompt, /only the listed paragraphs.*into English.*exactly 1 items/);
+    text: "研究原稿\n\n第二段落を直した。",
+    paragraphs: ["第二段落を直した。"],
+    revisions: [{ before: "第二段落。", translation: "Second paragraph." }],
+    reference: "Manuscript\n\nSecond paragraph.",
+  };
+  validate(request);
+  const prompt = promptFor(request);
+  assert.match(prompt, /each item of units into English.*exactly 1 items/);
   assert.deepEqual(JSON.parse(prompt.split("\n").pop()), {
-    manuscript: "研究原稿\n\n第二段落",
-    existing_translation: "Manuscript",
-    paragraphs: ["第二段落"],
+    manuscript: request.text,
+    existing_translation: request.reference,
+    units: [
+      {
+        text: "第二段落を直した。",
+        previous_text: "第二段落。",
+        previous_translation: "Second paragraph.",
+      },
+    ],
   });
+  for (const revisions of [[], [null, null], [{ before: "第二段落。" }]])
+    assert.throws(() => validate({ ...request, revisions }));
+});
+
+const catalog = {
+  models: [
+    {
+      slug: "gpt-a",
+      display_name: "GPT-A",
+      description: "Everyday model.",
+      visibility: "list",
+      default_reasoning_level: "low",
+      supported_reasoning_levels: [{ effort: "low" }, { effort: "ultra" }, { effort: "hyper" }],
+      service_tiers: [{ id: "priority", name: "Fast" }],
+    },
+    {
+      slug: "gpt-b",
+      visibility: "list",
+      default_reasoning_level: "none",
+      supported_reasoning_levels: [{ effort: "medium" }],
+      service_tiers: [],
+    },
+    { slug: "gpt-hidden", visibility: "hide", supported_reasoning_levels: [] },
+    { slug: "bad slug", visibility: "list" },
+  ],
+};
+test("each model lists only the effort levels and speed that it accepts", () => {
+  assert.deepEqual(codexModels(catalog), [
+    {
+      id: "gpt-a",
+      name: "GPT-A",
+      description: "Everyday model.",
+      efforts: ["low", "ultra"],
+      defaultEffort: "low",
+      fast: true,
+    },
+    {
+      id: "gpt-b",
+      name: "gpt-b",
+      description: "",
+      efforts: ["medium"],
+      defaultEffort: "",
+      fast: false,
+    },
+  ]);
+  assert.deepEqual(codexModels("not a catalog"), []);
+  for (const m of claudeModels) {
+    assert.ok(validModel(m.id));
+    assert.ok(m.efforts.every((e) => efforts.claude.includes(e)));
+    assert.ok(m.efforts.includes(m.defaultEffort));
+  }
+  // A repeated word is identified by its position, with the text around it.
+  const twice = {
+    ...body,
+    text: "手法を比べ、別の手法を選ぶ。",
+    operation: "word",
+    selection: "手法",
+  };
+  validate({ ...twice, offset: 8 });
+  assert.equal(
+    JSON.parse(
+      promptFor({ ...twice, offset: 8 })
+        .split("\n")
+        .pop(),
+    ).selected_in_context,
+    "手法を比べ、別の⟦手法⟧を選ぶ。",
+  );
+  // A further request names the candidates already shown.
+  const again = promptFor({ ...body, operation: "word", selection: "研究", exclude: ["原稿"] });
+  assert.match(again, /already_offered/);
+  assert.deepEqual(JSON.parse(again.split("\n").pop()).already_offered, ["原稿"]);
 });
 
 test("cleans model output while preserving scientific notation, ratios and paragraph breaks", () => {
@@ -119,11 +215,14 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
       [
         "#!/usr/bin/env node",
         "const fs = require('node:fs');",
+        "if (process.argv[2] === 'debug') { process.stdout.write(" +
+          JSON.stringify(JSON.stringify(catalog)) +
+          "); process.exit(0); }",
         "const input = fs.readFileSync(0,'utf8');",
         "if (!input.includes('研究原稿')) process.exit(1);",
         "const data = JSON.parse(input.trim().split('\\n').pop());",
-        "const parts = (data.paragraphs ?? []).map((p) => '訳:' + p + '\\n\\n続き').slice(input.includes('段落不足') ? 1 : 0);",
-        "let output = JSON.stringify(data.paragraphs ? {paragraphs:parts} : input.includes('selected word') ? {options:[{label:'簡潔',text:'原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : 'manuscript'});",
+        "const parts = (data.units ?? []).map((u) => '訳:' + u.text + '\\n\\n続き').slice(input.includes('段落不足') ? 1 : 0);",
+        "let output = JSON.stringify(data.units ? {paragraphs:parts} : input.includes('selected word') ? {options:[{label:'簡潔',text:'原稿'}]} : {text:input.includes('長文') ? 'x'.repeat(32001) : 'manuscript'});",
         "if (input.includes('前置き')) output = 'Here is the JSON.\\n\\x60\\x60\\x60json\\n' + output + '\\n\\x60\\x60\\x60';",
         "const i=process.argv.indexOf('--output-last-message');",
         "const write=()=>i<0 ? process.stdout.write(output) : fs.writeFileSync(process.argv[i+1],output);",
@@ -149,6 +248,10 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
     assert.deepEqual(await (await send({ ...req, operation: "word", selection: "研究" })).json(), {
       options: [{ label: "簡潔", text: "原稿" }],
     });
+    // Candidates the author has already seen are not offered again.
+    const word = { ...req, operation: "word", selection: "研究" };
+    assert.equal((await (await send({ ...word, exclude: ["別の語"] })).json()).options.length, 1);
+    assert.equal((await (await send({ ...word, exclude: ["原稿"] })).json()).code, "output");
     const wrapped = await send({ ...req, text: "研究原稿 前置き" });
     assert.deepEqual(await wrapped.json(), { text: "manuscript" });
     const oversized = await send({ ...req, text: "研究原稿 長文" });
@@ -157,7 +260,7 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
     // Paragraph-level translation returns one cleaned paragraph per requested paragraph.
     const partial = { ...req, text: "研究原稿\n\n第二段落", reference: "manuscript" };
     assert.deepEqual(await (await send({ ...partial, paragraphs: ["第二段落"] })).json(), {
-      paragraphs: ["訳:第二段落\n続き"],
+      paragraphs: ["訳:第二段落 続き"],
     });
     const short = await send({
       ...partial,
@@ -173,4 +276,14 @@ test("HTTP requests round trip through both CLI transports and reject foreign or
   });
   assert.equal((await send(body, { origin: "https://elsewhere.example" })).status, 403);
   assert.equal((await send(body, { "X-SyncWrite": "" })).status, 403);
+  // The model list comes from the installed Codex CLI, for this page only.
+  const list = (headers) => fetch(origin + "/api/models", { headers });
+  assert.deepEqual(await (await list({ "X-SyncWrite": "1" })).json(), {
+    models: codexModels(catalog),
+  });
+  assert.equal((await list({})).status, 403);
+  assert.equal(
+    (await list({ "X-SyncWrite": "1", origin: "https://elsewhere.example" })).status,
+    403,
+  );
 });

@@ -1,9 +1,12 @@
 export type Lang = "ja" | "en";
 export type Mode = "sentence" | "word";
 export type Option = { label: string; text: string };
-import type { Settings } from "./settings";
+import { sentenceSpans } from "./paragraphs.ts";
+import type { ModelChoice, Settings } from "./settings";
 export type Pair = { ja: string; en: string };
-// `base` is the pair as it was when both panes last matched; kept while an edit is unsynced.
+// `base` is the pair as it was before the latest round of edits: the reference for
+// translating only what changed. After a sync it keeps the earlier translation, to
+// highlight what the sync wrote.
 export type Draft = Pair & { title: string; dirty: Lang[]; base?: Pair };
 export const opposite = (lang: Lang): Lang => (lang === "ja" ? "en" : "ja");
 const pairs = [
@@ -85,13 +88,6 @@ const wordAlternatives = [
   ["アプローチ", "technique"],
   ["手立て", "means"],
 ];
-export const initialRange = {
-  lang: "ja" as Lang,
-  start: initialDraft.ja.indexOf(pairs[1][0]),
-  end: initialDraft.ja.indexOf(pairs[1][0]) + pairs[1][0].length,
-  wordStart: initialDraft.ja.indexOf("手法"),
-  wordEnd: initialDraft.ja.indexOf("手法") + 2,
-};
 
 export function sampleOptions(lang: Lang, mode: Mode, text: string): Option[] | undefined {
   const i = lang === "ja" ? 0 : 1;
@@ -129,23 +125,60 @@ export function sampleTranslation(lang: Lang, text: string) {
   }
   return parts.join("");
 }
-export type Selection = typeof initialRange;
+// A click selects the sentence and the word around it. `prefers` marks a range the author
+// selected: "word" for words inside a sentence, which stays the sentence to rewrite, and
+// "sentence" for a longer range, which is then rewritten as it is by either choice.
+export type Selection = {
+  lang: Lang;
+  start: number;
+  end: number;
+  wordStart: number;
+  wordEnd: number;
+  prefers?: Mode;
+};
+function sentenceAt(text: string, lang: Lang, pos: number): [number, number] | null {
+  const spans = sentenceSpans(text, lang);
+  // The blank after a sentence belongs to it.
+  return spans.findLast(([start]) => start <= pos) ?? spans[0] ?? null;
+}
 export function locate(text: string, lang: Lang, anchor: number, end: number): Selection | null {
   if (!text.trim()) return null;
   const pos = Math.min(anchor, text.length - 1);
-  const sentence = new Intl.Segmenter(lang, { granularity: "sentence" })
-    .segment(text)
-    .containing(pos);
-  if (!sentence?.segment.trim()) return null;
-  const start = sentence.index + sentence.segment.length - sentence.segment.trimStart().length;
-  const word = new Intl.Segmenter(lang, { granularity: "word" }).segment(text).containing(pos);
+  const sentence = sentenceAt(text, lang, pos);
+  const words = new Intl.Segmenter(lang, { granularity: "word" }).segment(text);
+  if (end > anchor) {
+    // A selected range, without the blanks at its edges.
+    const picked = text.slice(anchor, end);
+    const start = anchor + picked.length - picked.trimStart().length;
+    const stop = start + picked.trim().length;
+    if (stop === start) return null;
+    // A double-click or a short drag picks words inside a sentence: the sentence rewrite
+    // still means the whole sentence. Only a range as long as a sentence, or reaching out
+    // of one, replaces the detected sentence.
+    const inside = sentence && start >= sentence[0] && stop <= sentence[1];
+    if (inside && (stop - start) * 2 < sentence[1] - sentence[0]) {
+      const last = words.containing(stop - 1);
+      return {
+        lang,
+        start: sentence[0],
+        end: sentence[1],
+        // Whole words, also when the drag began or ended inside one.
+        wordStart: words.containing(start)?.index ?? start,
+        wordEnd: last ? last.index + last.segment.length : stop,
+        prefers: "word",
+      };
+    }
+    return { lang, start, end: stop, wordStart: start, wordEnd: stop, prefers: "sentence" };
+  }
+  if (!sentence) return null;
+  const word = words.containing(pos);
+  const wordStart = word?.index ?? pos;
   return {
     lang,
-    start,
-    end: start + sentence.segment.trim().length,
-    wordStart: end > anchor ? anchor : (word?.index ?? pos),
-    wordEnd:
-      end > anchor ? end : (word?.index ?? pos) + (word?.isWordLike ? word.segment.length : 0),
+    start: sentence[0],
+    end: sentence[1],
+    wordStart,
+    wordEnd: wordStart + (word?.isWordLike ? word.segment.length : 0),
   };
 }
 
@@ -156,6 +189,24 @@ export class AIError extends Error {
     this.code = code;
   }
 }
+async function call(path: string, init: RequestInit) {
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers: { "X-SyncWrite": "1", ...init.headers } });
+  } catch (err) {
+    if (init.signal?.aborted) throw err;
+    throw new AIError(
+      "AI 接続に到達できません。pnpm dev または pnpm preview で起動しているか確認してください。",
+    );
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new AIError(data?.error || "AI に接続できませんでした。", data?.code);
+  return data;
+}
+// The models the installed Codex CLI offers.
+export async function requestModels(signal: AbortSignal) {
+  return (await call("/api/models", { signal })).models as ModelChoice[];
+}
 export async function requestAI(
   operation: "translate" | Mode,
   lang: Lang,
@@ -163,24 +214,23 @@ export async function requestAI(
   selection: string,
   settings: Settings,
   signal: AbortSignal,
-  // Translate only these paragraphs of `text`, consistent with the existing translation.
-  partial?: { paragraphs: string[]; reference: string },
+  // `paragraphs` and `reference`: translate only these pieces of `text`, consistent with the
+  // existing translation; `revisions` gives the earlier text and translation of a piece that
+  // was edited. `offset`: where `selection` starts in `text`. `exclude`:
+  // candidates already shown, to get different ones.
+  extra?: {
+    paragraphs?: string[];
+    revisions?: ({ before: string; translation?: string } | null)[];
+    reference?: string;
+    offset?: number;
+    exclude?: string[];
+  },
 ) {
-  let res: Response;
-  try {
-    res = await fetch("/api/write", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-SyncWrite": "1" },
-      signal,
-      body: JSON.stringify({ operation, lang, text, selection, settings, ...partial }),
-    });
-  } catch (err) {
-    if (signal.aborted) throw err;
-    throw new AIError(
-      "AI 接続に到達できません。pnpm dev または pnpm preview で起動しているか確認してください。",
-    );
-  }
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw new AIError(data?.error || "AI に接続できませんでした。", data?.code);
+  const data = await call("/api/write", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify({ operation, lang, text, selection, settings, ...extra }),
+  });
   return data as { text: string; options: Option[]; paragraphs: string[] };
 }

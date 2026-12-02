@@ -101,7 +101,14 @@ export function loadProject(): Project {
   }
 }
 export function snapshot(draft: Draft, label: string): Snapshot {
-  return { id: crypto.randomUUID(), date: new Date().toISOString(), label, draft };
+  // A synced draft keeps `base` only to highlight what the sync wrote; history can do without.
+  const { base: _, ...synced } = draft;
+  return {
+    id: crypto.randomUUID(),
+    date: new Date().toISOString(),
+    label,
+    draft: draft.dirty.length ? draft : synced,
+  };
 }
 export async function packProject(value: Project) {
   const stream = new Blob([JSON.stringify(value)])
