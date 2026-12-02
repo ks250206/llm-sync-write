@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, LoaderCircle, Plus, Sparkles, Undo2, X } from "lucide-react";
-import { type Lang, type Option, type Rewrite } from "./data";
+import { type Lang, type Materials, type Option, type Rewrite } from "./data";
 import { type Spot } from "./Pane";
 
 type Props = {
@@ -14,6 +14,10 @@ type Props = {
   setInstruction: (text: string) => void;
   ask: (instruction: string) => void;
   asked: string;
+  // The folder of reference materials, once known, and whether to read it for this request.
+  materials: Materials | null;
+  reading: boolean;
+  setReading: (on: boolean) => void;
   hasSentence: boolean;
   hasWord: boolean;
   options: Option[];
@@ -30,7 +34,8 @@ type Props = {
 // The rewrite menu that opens at a clicked sentence, and the candidates it leads to.
 export function AssistMenu(props: Props) {
   const { spot, lang, mode, pick, hasSentence, hasWord, options, state, moreState } = props;
-  const { canMore } = props;
+  const { canMore, materials, reading, setReading } = props;
+  const readable = !!materials?.count;
   const writes = mode === "generate";
   const { retry, more, apply, undo, close, instruction, setInstruction, ask, asked } = props;
   const menu = useRef<HTMLDivElement>(null);
@@ -135,19 +140,44 @@ export function AssistMenu(props: Props) {
                   }
                 }}
               />
-              <button
-                className="primary-button"
-                disabled={!instruction.trim() || state === "loading"}
-              >
-                <Sparkles size={15} />
-                {writes
-                  ? asked
-                    ? "もう一度生成する"
-                    : "生成する"
-                  : asked
-                    ? "もう一度書き換える"
-                    : "書き換える"}
-              </button>
+              <div className="instruct-actions">
+                <label
+                  className="check-row materials-row"
+                  title={materials ? "素材フォルダ: " + materials.folder : undefined}
+                >
+                  <input
+                    type="checkbox"
+                    checked={reading && readable}
+                    disabled={!readable}
+                    onChange={(e) => setReading(e.target.checked)}
+                  />
+                  <span>
+                    素材を参照する
+                    <small>
+                      {!materials
+                        ? ""
+                        : materials.count === null
+                          ? "素材フォルダがありません: " + materials.folder
+                          : materials.count === 0
+                            ? "素材フォルダが空です: " + materials.folder
+                            : materials.count.toLocaleString() + " ファイル・時間がかかります"}
+                    </small>
+                  </span>
+                </label>
+                <button
+                  className="primary-button"
+                  disabled={!instruction.trim() || state === "loading"}
+                >
+                  <Sparkles size={15} />
+                  {writes
+                    ? asked
+                      ? "もう一度生成する"
+                      : "生成する"
+                    : asked
+                      ? "もう一度書き換える"
+                      : "書き換える"}
+                </button>
+              </div>
             </form>
           )}
           {options.map((o, i) => (
@@ -162,12 +192,17 @@ export function AssistMenu(props: Props) {
                 <ArrowRight size={15} />
               </span>
               <span lang={lang}>{o.text}</span>
+              {!!o.sources?.length && (
+                <span className="candidate-sources">根拠: {o.sources.join("、")}</span>
+              )}
             </button>
           ))}
           {state === "loading" ? (
             <div role="status" className="assist-message">
               <LoaderCircle size={16} className="spin" />
-              候補を生成中…
+              {reading && readable && (mode === "instruct" || writes)
+                ? "素材を読んで生成中…"
+                : "候補を生成中…"}
             </div>
           ) : state ? (
             <div className="assist-message" role="alert">

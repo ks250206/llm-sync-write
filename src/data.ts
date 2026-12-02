@@ -3,7 +3,10 @@ export type Mode = "sentence" | "word";
 // What the rewrite menu offers: the two above, a rewrite that follows a typed instruction,
 // and new text written at the caret from a typed request.
 export type Rewrite = Mode | "instruct" | "generate";
-export type Option = { label: string; text: string };
+// `sources`: the reference materials a candidate relies on, when they were read for it.
+export type Option = { label: string; text: string; sources?: string[] };
+// The folder of reference materials on this machine; `count` is null when it does not exist.
+export type Materials = { folder: string; count: number | null };
 import { sentenceSpans } from "./paragraphs.ts";
 import type { ModelChoice, Settings } from "./settings";
 export type Pair = { ja: string; en: string };
@@ -232,6 +235,9 @@ async function call(path: string, init: RequestInit) {
 export async function requestModels(signal: AbortSignal) {
   return (await call("/api/models", { signal })).models as ModelChoice[];
 }
+export async function requestMaterials(signal: AbortSignal) {
+  return (await call("/api/materials", { signal })) as Materials;
+}
 export async function requestAI(
   operation: "translate" | Mode | "insert",
   lang: Lang,
@@ -243,9 +249,11 @@ export async function requestAI(
   // existing translation; `revisions` gives the earlier text and translation of a piece that
   // was edited. `instruction`: the author's own direction, for a rewrite or for new text.
   // `offset`: where `selection` starts in `text`, or where new text goes. `exclude`:
-  // candidates already shown, to get different ones.
+  // candidates already shown, to get different ones. `materials`: read the reference
+  // materials first.
   extra?: {
     instruction?: string;
+    materials?: boolean;
     paragraphs?: string[];
     revisions?: ({ before: string; translation?: string } | null)[];
     reference?: string;
