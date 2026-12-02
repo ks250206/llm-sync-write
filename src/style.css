@@ -638,6 +638,8 @@ dialog::backdrop {
   padding: 4px;
   transform: translateY(-100%);
   white-space: nowrap;
+  flex-wrap: wrap;
+  max-width: calc(100vw - 24px);
 }
 .assist-bar button {
   padding: 6px 11px;
@@ -679,6 +681,38 @@ dialog::backdrop {
 .more-button {
   align-self: flex-start;
   flex: none;
+}
+/* Stays at the top of the list while the candidates under it scroll. */
+.instruct-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+  position: sticky;
+  top: -8px;
+  z-index: 1;
+  margin-top: -8px;
+  padding: 8px 0 4px;
+  background: #fff;
+}
+.instruct-form textarea {
+  resize: vertical;
+  min-height: 56px;
+  padding: 8px 10px;
+  border: 1px solid #cfd6e3;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #2a3449;
+}
+.instruct-form textarea:focus {
+  outline: 2px solid #9db3e6;
+  outline-offset: 0;
+  border-color: #7f96c2;
+}
+.instruct-form .primary-button {
+  align-self: flex-end;
 }
 .model-facts {
   padding: 9px 12px;

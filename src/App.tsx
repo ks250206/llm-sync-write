@@ -27,7 +27,7 @@ import {
   sampleTranslation,
   type Draft,
   type Lang,
-  type Mode,
+  type Rewrite,
   type Option,
   type Selection,
 } from "./data";
@@ -64,7 +64,10 @@ export default function App() {
   // The clicked sentence and word, where the rewrite menu opens, and the rewrite chosen in it.
   const [sel, setSel] = useState<Selection | null>(null);
   const [spot, setSpot] = useState<Spot | null>(null);
-  const [mode, setMode] = useState<Mode | null>(null);
+  const [mode, setMode] = useState<Rewrite | null>(null);
+  // The instruction being typed for a rewrite, and the one sent for the open menu.
+  const [instruction, setInstruction] = useState("");
+  const [asked, setAsked] = useState("");
   // The sentence and word under the pointer.
   const [hover, setHover] = useState<Selection | null>(null);
   // The draft before the last applied candidate, and the text that candidate produced.
@@ -148,8 +151,10 @@ export default function App() {
     setAssistState("");
     moreRequest.current?.abort();
     setMoreState("");
-    if (!lang || !mode || !selected.trim()) return;
-    const demo = defaultStyle(settings) && sampleOptions(lang, mode, selected);
+    if (!lang || !mode || !selected.trim() || (mode === "instruct" && !asked)) return;
+    const kind = mode === "word" ? "word" : "sentence";
+    const demo =
+      mode !== "instruct" && defaultStyle(settings) && sampleOptions(lang, kind, selected);
     if (demo) {
       setOptions(demo);
       return;
@@ -158,8 +163,9 @@ export default function App() {
     setAssistState("loading");
     const timer = setTimeout(async () => {
       try {
-        const result = await requestAI(mode, lang, context, selected, settings, controller.signal, {
+        const result = await requestAI(kind, lang, context, selected, settings, controller.signal, {
           offset: start,
+          instruction: mode === "instruct" ? asked : undefined,
         });
         if (!controller.signal.aborted) {
           setOptions(result.options);
@@ -175,7 +181,7 @@ export default function App() {
       controller.abort();
     };
     // Keyed on the selected range: moving the caret inside a sentence keeps its candidates.
-  }, [lang, start, end, context, mode, settings, attempt]);
+  }, [lang, start, end, context, mode, asked, settings, attempt]);
 
   function update(next: Draft) {
     current.current = next;
@@ -342,6 +348,7 @@ export default function App() {
     const pane = panes.current[lang];
     setSel(target);
     setMode(null);
+    setAsked("");
     // The menu opens at the click, or at the start of a selected range.
     const from = target?.prefers ? target.wordStart : anchor;
     const upTo = target?.prefers === "word" ? target.wordEnd : (target?.end ?? anchor);
@@ -350,6 +357,7 @@ export default function App() {
   function closeMenu() {
     setSel(null);
     setMode(null);
+    setAsked("");
   }
   function point(lang: Lang, offset: number | null) {
     const next = offset === null ? null : locate(current.current[lang], lang, offset, offset);
@@ -369,9 +377,13 @@ export default function App() {
     moreRequest.current = controller;
     setMoreState("loading");
     try {
-      const shown = { exclude: options.map((o) => o.text), offset: start };
+      const shown = {
+        exclude: options.map((o) => o.text),
+        offset: start,
+        instruction: mode === "instruct" ? asked : undefined,
+      };
       const result = await requestAI(
-        mode,
+        mode === "word" ? "word" : "sentence",
         lang,
         context,
         selected,
@@ -666,7 +678,7 @@ export default function App() {
               表現を推敲
             </h3>
             <p>
-              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」のメニューが出て、選ぶと候補のリストを表示します。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、メニュー左端の矢印で直前の書き換えを元に戻せます。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
+              原稿にカーソルを載せると、文に背景色が付き、単語の文字色が変わります。クリックすると「一文の書き換え」「単語の書き換え」「指示して書き換え」のメニューが出て、選ぶと候補のリストを表示します。「指示して書き換え」では、「もっと簡潔に」のように書き換え方を文章で指示できます。候補をクリックすると原稿に適用し、訳を更新します。「もっと候補を出す」で別の候補を追加でき、メニュー左端の矢印で直前の書き換えを元に戻せます。範囲を自分で決めたいときは、ドラッグで選びます。キーボードでは
               Alt＋Enter でメニューを開けます。
             </p>
             <h3>
@@ -693,7 +705,14 @@ export default function App() {
           spot={spot}
           lang={sel.lang}
           mode={mode}
-          pick={setMode}
+          pick={(next) => {
+            setMode(next);
+            setAsked("");
+          }}
+          instruction={instruction}
+          setInstruction={setInstruction}
+          ask={setAsked}
+          asked={asked}
           hasWord={sel.wordEnd > sel.wordStart}
           options={options}
           state={assistState}
