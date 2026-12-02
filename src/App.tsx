@@ -53,6 +53,8 @@ const language = (l: Lang) => (l === "ja" ? "日本語" : "英語");
 const maxOptions = 30;
 // And this many pieces of text in one partial translation.
 const maxJobs = 200;
+// A pause in typing this long starts a sync, like leaving the pane does.
+const idleMs = 2000;
 export default function App() {
   const [initial] = useState(loadProject);
   const [draft, setDraft] = useState(initial.draft);
@@ -90,6 +92,8 @@ export default function App() {
     return { ja: written("ja", ja), en: written("en", en) };
   }, [marking, base, dirty, ja, en]);
   const translation = useRef<AbortController | null>(null);
+  const idle = useRef(0);
+  const composing = useRef(false);
   const panes = useRef<Record<Lang, PaneHandle | null>>({ ja: null, en: null });
   // Until when each pane's scrolling is our own doing, not the author's.
   const scripted = useRef({ ja: 0, en: 0 });
@@ -113,7 +117,13 @@ export default function App() {
       return () => clearTimeout(id);
     }
   }, [toast]);
-  useEffect(() => () => translation.current?.abort(), []);
+  useEffect(
+    () => () => {
+      translation.current?.abort();
+      clearTimeout(idle.current);
+    },
+    [],
+  );
   // The rewrite menu closes on Escape, on a click outside it and the manuscript, and when
   // the window moves under it.
   const menuOpen = !!sel;
@@ -315,6 +325,14 @@ export default function App() {
     const top = Math.max(edge, Math.min(a.top, b.height - size - edge));
     scripted.current[to] = performance.now() + 250;
     target.scrollBy(b.top - top);
+  }
+  // Sync once typing has paused. Text still being composed by an input method is not final,
+  // so the wait starts over when the composition ends.
+  function syncWhenIdle(lang: Lang) {
+    clearTimeout(idle.current);
+    idle.current = window.setTimeout(() => {
+      if (!composing.current) void sync(lang);
+    }, idleMs);
   }
   // A click, or Alt+Enter, opens the rewrite menu at that sentence. A dragged range is taken
   // as it is. Moving the caret with the keys only keeps the other pane alongside.
@@ -539,8 +557,10 @@ export default function App() {
                 hover={hover?.lang === l ? hover : null}
                 change={(s, caret, pasted) => {
                   edit(l, s);
-                  // Pasted text is complete as it is: translate it without waiting for a blur.
+                  // Pasted text is complete as it is: translate it at once. Typed text waits
+                  // for a pause.
                   if (pasted) void sync(l);
+                  else syncWhenIdle(l);
                   // Measure once the new text is laid out.
                   requestAnimationFrame(() => follow(l, caret));
                 }}
@@ -549,7 +569,15 @@ export default function App() {
                   if (sel?.lang === l) closeMenu();
                   if (performance.now() > scripted.current[l]) follow(l);
                 }}
-                blur={() => void sync(l)}
+                blur={() => {
+                  clearTimeout(idle.current);
+                  void sync(l);
+                }}
+                compose={(active) => {
+                  composing.current = active;
+                  if (active) clearTimeout(idle.current);
+                  else if (current.current.dirty.includes(l)) syncWhenIdle(l);
+                }}
                 selected={sel?.lang === l ? sel : null}
                 changes={changes[l]}
                 mode={mode}
@@ -631,7 +659,8 @@ export default function App() {
               日英を同期
             </h3>
             <p>
-              どちらかのペインを編集し、入力欄の外をクリックすると反対側に翻訳されます。文章を貼り付けたときは、すぐに翻訳します。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で訳が変わった箇所は緑の文字と下線で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
+              どちらかのペインを編集すると反対側に翻訳されます。入力が 2
+              秒止まったとき、入力欄の外をクリックしたとき、文章を貼り付けたときに翻訳を始めます。変更した文だけを翻訳し、ほかの訳はそのまま保ちます。同期で訳が変わった箇所は緑の文字と下線で示し、「変更箇所」で表示を切り替えられます。両側を続けて編集した場合は、同期元を選べます。
             </p>
             <h3>
               <Sparkles size={17} />

@@ -62,6 +62,8 @@ type Props = {
   // `pasted` tells a paste from typing.
   change: (value: string, caret: number, pasted: boolean) => void;
   blur: () => void;
+  // An input method started or finished composing text (kana to kanji).
+  compose: (active: boolean) => void;
   // The character under the pointer, or null when it is over no text.
   point: (offset: number | null) => void;
   hover: Selection | null;
@@ -74,7 +76,7 @@ type Props = {
 };
 export function Pane(props: Props) {
   const { lang, text, select, change, blur, point, hover, selected, changes, scrolled } = props;
-  const { mode, notify } = props;
+  const { compose, mode, notify } = props;
   const ja = lang === "ja",
     title = ja ? "日本語" : "英語";
   const mirror = useRef<HTMLDivElement>(null);
@@ -206,6 +208,8 @@ export function Pane(props: Props) {
             )
           }
           onBlur={blur}
+          onCompositionStart={() => compose(true)}
+          onCompositionEnd={() => compose(false)}
           onClick={(e) =>
             select(e.currentTarget.selectionStart, e.currentTarget.selectionEnd, true)
           }
