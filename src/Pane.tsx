@@ -1,6 +1,6 @@
 import { useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Copy, Check, AlignLeft } from "lucide-react";
-import { type Lang, type Mode, type Selection } from "./data";
+import { type Lang, type Rewrite, type Selection } from "./data";
 import { type Range } from "./paragraphs";
 
 export type Spot = { left: number; top: number; bottom: number };
@@ -71,7 +71,7 @@ type Props = {
   changes: Range[];
   scrolled: () => void;
   ref: Ref<PaneHandle>;
-  mode: Mode | null;
+  mode: Rewrite | null;
   notify: (message: string) => void;
 };
 export function Pane(props: Props) {

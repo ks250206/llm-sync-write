@@ -1,14 +1,19 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowRight, LoaderCircle, Plus, Undo2, X } from "lucide-react";
-import { type Lang, type Mode, type Option } from "./data";
+import { ArrowRight, LoaderCircle, Plus, Sparkles, Undo2, X } from "lucide-react";
+import { type Lang, type Option, type Rewrite } from "./data";
 import { type Spot } from "./Pane";
 
 type Props = {
   // Where the clicked text sits in the window: the menu goes above it, the list below.
   spot: Spot;
   lang: Lang;
-  mode: Mode | null;
-  pick: (mode: Mode) => void;
+  mode: Rewrite | null;
+  pick: (mode: Rewrite) => void;
+  // The instruction as typed, kept between sentences, and the one sent for this menu.
+  instruction: string;
+  setInstruction: (text: string) => void;
+  ask: (instruction: string) => void;
+  asked: string;
   hasWord: boolean;
   options: Option[];
   // "", "loading", or an error message, for the first candidates and for further ones.
@@ -24,7 +29,7 @@ type Props = {
 // The rewrite menu that opens at a clicked sentence, and the candidates it leads to.
 export function AssistMenu(props: Props) {
   const { spot, lang, mode, pick, hasWord, options, state, moreState, canMore } = props;
-  const { retry, more, apply, undo, close } = props;
+  const { retry, more, apply, undo, close, instruction, setInstruction, ask, asked } = props;
   const menu = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [left, setLeft] = useState(spot.left);
@@ -36,10 +41,17 @@ export function AssistMenu(props: Props) {
     setLeft(Math.max(12, Math.min(spot.left - 24, window.innerWidth - width - 12)));
     setAbove(room < 200);
   }, [spot, mode, options.length, room]);
+  const send = () => instruction.trim() && ask(instruction.trim());
   const gap = 8;
   return (
     // Clicks here must not take the focus from the manuscript, which would start a sync.
-    <div className="assist-menu" onMouseDown={(e) => e.preventDefault()}>
+    // The instruction field is the exception: it has to take the focus to be typed in.
+    <div
+      className="assist-menu"
+      onMouseDown={(e) => {
+        if (!(e.target instanceof HTMLTextAreaElement)) e.preventDefault();
+      }}
+    >
       <div
         ref={menu}
         className="assist-bar"
@@ -62,6 +74,9 @@ export function AssistMenu(props: Props) {
         <button aria-pressed={mode === "word"} disabled={!hasWord} onClick={() => pick("word")}>
           単語の書き換え
         </button>
+        <button aria-pressed={mode === "instruct"} onClick={() => pick("instruct")}>
+          指示して書き換え
+        </button>
         <button className="icon-button" aria-label="閉じる" title="閉じる" onClick={close}>
           <X size={16} />
         </button>
@@ -76,6 +91,39 @@ export function AssistMenu(props: Props) {
               : { left, top: spot.bottom + gap, maxHeight: Math.min(room, 420) }
           }
         >
+          {mode === "instruct" && (
+            <form
+              className="instruct-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                send();
+              }}
+            >
+              <textarea
+                autoFocus
+                rows={2}
+                maxLength={1000}
+                aria-label="書き換えの指示"
+                placeholder="例：もっと簡潔に／受動態にする／専門用語を減らす"
+                value={instruction}
+                onChange={(e) => setInstruction(e.target.value)}
+                onKeyDown={(e) => {
+                  // Enter sends, Shift+Enter breaks the line; not while converting kana.
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+              />
+              <button
+                className="primary-button"
+                disabled={!instruction.trim() || state === "loading"}
+              >
+                <Sparkles size={15} />
+                {asked ? "もう一度書き換える" : "書き換える"}
+              </button>
+            </form>
+          )}
           {options.map((o, i) => (
             <button key={i} className="candidate" onClick={() => apply(o)} title="この候補を適用">
               <span className="candidate-top">

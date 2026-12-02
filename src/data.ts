@@ -1,5 +1,7 @@
 export type Lang = "ja" | "en";
 export type Mode = "sentence" | "word";
+// What the rewrite menu offers: the two above, and a rewrite that follows a typed instruction.
+export type Rewrite = Mode | "instruct";
 export type Option = { label: string; text: string };
 import { sentenceSpans } from "./paragraphs.ts";
 import type { ModelChoice, Settings } from "./settings";
@@ -215,10 +217,11 @@ export async function requestAI(
   settings: Settings,
   signal: AbortSignal,
   // `paragraphs` and `reference`: translate only these pieces of `text`, consistent with the
-  // existing translation; `revisions` gives the earlier text and translation of a piece that
+  // existing translation; `instruction` is the author's own direction for a rewrite; `revisions` gives the earlier text and translation of a piece that
   // was edited. `offset`: where `selection` starts in `text`. `exclude`:
   // candidates already shown, to get different ones.
   extra?: {
+    instruction?: string;
     paragraphs?: string[];
     revisions?: ({ before: string; translation?: string } | null)[];
     reference?: string;

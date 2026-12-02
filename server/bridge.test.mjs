@@ -37,6 +37,10 @@ test("validates models, per-provider effort and selected text before invoking a 
     { exclude: ["manuscript"] },
     { operation: "word", selection: "研究", exclude: [""] },
     { operation: "word", selection: "研究", offset: 1 },
+    { operation: "word", selection: "研究", instruction: "短く" },
+    { operation: "sentence", selection: "研究原稿", instruction: " " },
+    { operation: "sentence", selection: "研究原稿", instruction: "x".repeat(1001) },
+    { instruction: "短く" },
     { operation: "word", selection: "研究", exclude: Array(31).fill("原稿") },
   ])
     assert.throws(() => validate({ ...body, ...invalid }));
@@ -165,6 +169,20 @@ test("each model lists only the effort levels and speed that it accepts", () => 
     ).selected_in_context,
     "手法を比べ、別の⟦手法⟧を選ぶ。",
   );
+  // A rewrite on instruction carries the author's words as data beside the selection.
+  const told = {
+    ...body,
+    operation: "sentence",
+    selection: "研究原稿",
+    instruction: "もっと簡潔に",
+  };
+  validate(told);
+  assert.match(
+    promptFor(told),
+    /as the author asks in author_instruction.*three distinct Japanese/,
+  );
+  assert.equal(JSON.parse(promptFor(told).split("\n").pop()).author_instruction, "もっと簡潔に");
+  assert.doesNotMatch(promptFor({ ...told, instruction: undefined }), /author_instruction/);
   // A further request names the candidates already shown.
   const again = promptFor({ ...body, operation: "word", selection: "研究", exclude: ["原稿"] });
   assert.match(again, /already_offered/);
