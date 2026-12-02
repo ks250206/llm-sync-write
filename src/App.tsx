@@ -671,9 +671,20 @@ export default function App() {
         <footer className="workspace-foot">
           <button title="AI 設定を変更" onClick={() => setDialog("settings")}>
             <Cpu size={14} />
-            <b>{settings.provider === "codex" ? "Codex" : "Claude Code"}</b>
-            <span>·</span>
-            {settings.model || "既定モデル"}
+            {(settings.translation
+              ? ([
+                  ["書き換え", settings],
+                  ["翻訳", settings.translation],
+                ] as const)
+              : ([["", settings]] as const)
+            ).map(([role, ai]) => (
+              <span key={role} className="ai-choice">
+                {role && <span>{role}</span>}
+                <b>{ai.provider === "codex" ? "Codex" : "Claude Code"}</b>
+                <span>·</span>
+                {ai.model || "既定モデル"}
+              </span>
+            ))}
             <ChevronDown size={12} />
           </button>
           <span>
@@ -757,8 +768,8 @@ export default function App() {
               AI を接続
             </h3>
             <p>
-              「AI 設定」でログイン済みの CLI
-              を選択してください。初期原稿には、接続前にも試せる文・単語の候補を用意しています。
+              「AI 設定」でログイン済みの CLI を選択してください。書き換えに使う AI と、翻訳に使う
+              AI は別々に選べます。初期原稿には、接続前にも試せる文・単語の候補を用意しています。
             </p>
             <h3>
               <Check size={17} />

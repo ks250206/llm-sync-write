@@ -310,14 +310,16 @@ export async function generate(body, signal, timeoutMs = body.settings.timeout *
   const cwd = await mkdtemp(join(tmpdir(), "syncwrite-"));
   try {
     const output = join(cwd, "answer.json");
+    // Translation may have its own AI, apart from the one that writes the rewrites.
+    const ai = (body.operation === "translate" && body.settings.translation) || body.settings;
     const raw = await invoke(
-      body.settings.provider,
-      cliArgs(body.settings, output),
+      ai.provider,
+      cliArgs(ai, output),
       cwd,
       promptFor(body),
       signal ? AbortSignal.any([signal, deadline]) : deadline,
     );
-    const value = body.settings.provider === "codex" ? await readFile(output, "utf8") : raw;
+    const value = ai.provider === "codex" ? await readFile(output, "utf8") : raw;
     const result = parseAnswer(value);
     if (body.paragraphs) {
       const list = result?.paragraphs;

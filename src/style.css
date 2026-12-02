@@ -488,6 +488,16 @@ textarea.paper-text::placeholder {
 .workspace-foot > * {
   gap: 6px;
 }
+.workspace-foot .ai-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.workspace-foot .ai-choice + .ai-choice {
+  padding-left: 10px;
+  border-left: 1px solid #d5dcea;
+  margin-left: 4px;
+}
 .workspace-foot b {
   font:
     600 12px Hind,
@@ -573,6 +583,9 @@ dialog::backdrop {
   gap: 15px;
 }
 .dialog-foot {
+  /* Stays in reach while a long form scrolls. */
+  position: sticky;
+  bottom: 0;
   border-top: 1px solid var(--border);
   border-bottom: 0;
   justify-content: flex-end;

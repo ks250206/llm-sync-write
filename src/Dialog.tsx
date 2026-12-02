@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Cpu, X, Zap, Gauge, Info, Terminal } from "lucide-react";
+import { Check, Cpu, X, Info } from "lucide-react";
+import { AiFields } from "./AiFields";
 import { requestModels } from "./data";
 import {
   type ModelChoice,
   type Settings,
-  claudeModels,
-  efforts,
   levels,
   idleMax,
+  pickAi,
   timeoutRange,
   validIdle,
   validModel,
@@ -62,11 +62,10 @@ export function Preferences({
 }) {
   const [s, set] = useState(value);
   const [translate, setTranslate] = useState(false);
-  const [tab, setTab] = useState<"writing" | "model">("writing");
+  const [tab, setTab] = useState<"writing" | "rewrite" | "translate">("writing");
   const [checked, setChecked] = useState(false);
-  const claude = s.provider === "claude";
   const model = s.model.trim();
-  const modelError = checked && !validModel(model);
+  const translation = s.translation && { ...s.translation, model: s.translation.model.trim() };
   const timeoutError = checked && !validTimeout(s.timeout);
   // Kept as typed: 0 is a valid choice here, so an emptied field must not read as 0.
   const [idleText, setIdleText] = useState(String(value.idle));
@@ -74,48 +73,36 @@ export function Preferences({
   const idleError = checked && !validIdle(idle);
   // Codex reports its own models; `null` while loading, a message when it cannot.
   const [codex, setCodex] = useState<ModelChoice[] | string | null>(null);
-  const [custom, setCustom] = useState(false);
+  const usesCodex = s.provider === "codex" || s.translation?.provider === "codex";
   useEffect(() => {
-    if (claude || codex) return;
+    if (!usesCodex || codex) return;
     const controller = new AbortController();
     requestModels(controller.signal).then(setCodex, (err) => {
       if (!controller.signal.aborted)
         setCodex(err instanceof Error ? err.message : "モデル一覧を取得できませんでした。");
     });
     return () => controller.abort();
-  }, [claude, codex]);
-  const loading = !claude && codex === null;
-  const models = claude ? claudeModels : Array.isArray(codex) ? codex : [];
-  const chosen = models.find((m) => m.id === model);
-  // A model outside the list is typed by hand; any effort the provider accepts may then apply.
-  const typed = !loading && (custom || (!!model && !chosen));
-  const levelsOffered = chosen?.efforts ?? efforts[s.provider].filter((e) => e !== "default");
-  const effortUnsupported = s.effort !== "default" && !levelsOffered.includes(s.effort);
-  const fastUnsupported = !!chosen && !chosen.fast;
-  function choose(id: string) {
-    const next = models.find((m) => m.id === id);
-    setCustom(id === "custom");
-    set({
-      ...s,
-      model: next ? id : "",
-      // Keep only what the new model accepts.
-      effort:
-        next && s.effort !== "default" && !next.efforts.includes(s.effort) ? "default" : s.effort,
-      speed: next && !next.fast ? "standard" : s.speed,
-    });
-  }
+  }, [usesCodex, codex]);
   return (
     <Dialog title="AI 設定" close={close}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
           // These fields are unmounted on the other tab, so validate here, not in the browser.
-          if (!validModel(model) || !validTimeout(s.timeout) || !validIdle(idle)) {
+          // Open the tab that holds what is wrong.
+          const wrong = !validModel(model)
+            ? "rewrite"
+            : (translation && !validModel(translation.model)) ||
+                !validTimeout(s.timeout) ||
+                !validIdle(idle)
+              ? "translate"
+              : null;
+          if (wrong) {
             setChecked(true);
-            setTab("model");
+            setTab(wrong);
             return;
           }
-          save({ ...s, model, idle }, translate && canTranslate);
+          save({ ...s, model, translation, idle }, translate && canTranslate);
         }}
       >
         <div className="pref-tabs">
@@ -127,8 +114,19 @@ export function Preferences({
             >
               執筆スタイル
             </button>
-            <button type="button" aria-pressed={tab === "model"} onClick={() => setTab("model")}>
-              モデル・速度
+            <button
+              type="button"
+              aria-pressed={tab === "rewrite"}
+              onClick={() => setTab("rewrite")}
+            >
+              書き換えの AI
+            </button>
+            <button
+              type="button"
+              aria-pressed={tab === "translate"}
+              onClick={() => setTab("translate")}
+            >
+              翻訳の AI
             </button>
           </div>
         </div>
@@ -196,142 +194,43 @@ export function Preferences({
             )}
             <p className="field-note">設定は次の翻訳・文の言い換え・単語候補に反映されます。</p>
           </div>
+        ) : tab === "rewrite" ? (
+          <div className="dialog-body">
+            <p className="field-note">
+              「一文の書き換え」「単語の書き換え」「指示して書き換え」に使う AI
+              です。表現の質が効くので、賢いモデルが向いています。
+            </p>
+            <AiFields
+              value={s}
+              set={(ai) => set({ ...s, ...ai })}
+              checked={checked}
+              codex={codex}
+            />
+          </div>
         ) : (
           <div className="dialog-body">
-            <fieldset>
-              <legend>プロバイダー</legend>
-              <div className="choices">
-                {(["codex", "claude"] as const).map((p) => (
-                  <button
-                    type="button"
-                    key={p}
-                    aria-pressed={s.provider === p}
-                    onClick={() => {
-                      setCustom(false);
-                      set({ ...s, provider: p, model: "", effort: "default" });
-                    }}
-                  >
-                    <Terminal size={16} />
-                    {p === "codex" ? "Codex" : "Claude Code"}
-                    {p === s.provider && <Check size={15} />}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
             <p className="field-note">
-              このアプリを起動した端末の {claude ? "Claude Code" : "Codex CLI"}{" "}
-              ログインを使用します。
+              日本語と英語の同期（翻訳）に使う AI
+              です。入力のたびに動くので、速いモデルが向いています。
             </p>
-            <label>
-              モデル
-              <select
-                value={typed ? "custom" : model}
-                disabled={loading}
-                onChange={(e) => choose(e.target.value)}
-              >
-                <option value="">CLI の既定モデル</option>
-                {loading && model && <option value={model}>{model}</option>}
-                {models.map((m) => (
-                  <option value={m.id} key={m.id}>
-                    {m.name === m.id ? m.id : m.name + "（" + m.id + "）"}
-                  </option>
-                ))}
-                <option value="custom">その他（モデル名を入力）</option>
-              </select>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={!s.translation}
+                onChange={(e) => set({ ...s, translation: e.target.checked ? null : pickAi(s) })}
+              />
+              書き換えと同じ AI を使う
             </label>
-            {typed && (
-              <label>
-                モデル名
-                <input
-                  value={s.model}
-                  maxLength={100}
-                  aria-invalid={modelError}
-                  onChange={(e) => set({ ...s, model: e.target.value })}
-                  placeholder="CLI に渡すモデル名"
-                />
-              </label>
-            )}
-            {modelError && (
-              <p role="alert" className="file-error">
-                モデル名は英数字で始め、英数字と . _ : / - だけで入力してください。
-              </p>
-            )}
-            {loading ? (
-              <p className="field-note">Codex CLI からモデル一覧を読み込み中…</p>
-            ) : typeof codex === "string" && !claude ? (
-              <p role="alert" className="file-error">
-                {codex} モデル名は直接入力できます。
-              </p>
-            ) : chosen ? (
-              <div className="model-facts">
-                <p>{chosen.description}</p>
-                <dl>
-                  <dt>推論レベル</dt>
-                  <dd>
-                    {chosen.efforts.join(" / ")}
-                    {chosen.defaultEffort && "（既定 " + chosen.defaultEffort + "）"}
-                  </dd>
-                  <dt>Fast</dt>
-                  <dd>{chosen.fast ? "対応" : "非対応"}</dd>
-                </dl>
-                {chosen.note && <p>{chosen.note}</p>}
-              </div>
-            ) : (
-              <p className="field-note">
-                {typed
-                  ? "一覧にないモデルです。推論レベルと Fast の対応は CLI の実行時に決まります。"
-                  : "CLI の既定モデルを使用します。モデルを選ぶと、選べる推論レベルと Fast の対応を表示します。"}
-              </p>
+            {s.translation && (
+              <AiFields
+                value={s.translation}
+                set={(ai) => set({ ...s, translation: ai })}
+                checked={checked}
+                codex={codex}
+              />
             )}
             <label>
-              推論レベル（effort）
-              <select
-                value={s.effort}
-                aria-invalid={effortUnsupported}
-                onChange={(e) => set({ ...s, effort: e.target.value })}
-              >
-                <option value="default">
-                  CLI の既定値{chosen?.defaultEffort && "（" + chosen.defaultEffort + "）"}
-                </option>
-                {levelsOffered.map((k) => (
-                  <option value={k} key={k}>
-                    {k}
-                  </option>
-                ))}
-                {effortUnsupported && <option value={s.effort}>{s.effort}（非対応）</option>}
-              </select>
-            </label>
-            {effortUnsupported && (
-              <p role="alert" className="file-error">
-                {chosen ? chosen.name : "このプロバイダー"} は推論レベル {s.effort}{" "}
-                に対応していません。別のレベルを選んでください。
-              </p>
-            )}
-            <fieldset>
-              <legend>処理速度</legend>
-              <div className="choices">
-                {(["standard", "fast"] as const).map((v) => (
-                  <button
-                    type="button"
-                    key={v}
-                    aria-pressed={s.speed === v}
-                    disabled={v === "fast" && fastUnsupported && s.speed !== "fast"}
-                    title={v === "fast" && fastUnsupported ? "このモデルは Fast に非対応です" : ""}
-                    onClick={() => set({ ...s, speed: v })}
-                  >
-                    {v === "fast" ? <Zap size={16} /> : <Gauge size={16} />}{" "}
-                    {v === "standard" ? "標準" : "Fast"}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-            {fastUnsupported && s.speed === "fast" && (
-              <p role="alert" className="file-error">
-                {chosen.name} は Fast に対応していません。標準を選んでください。
-              </p>
-            )}
-            <label>
-              応答の待ち時間（秒）
+              応答の待ち時間（秒・書き換えと共通）
               <input
                 type="number"
                 inputMode="numeric"
@@ -377,10 +276,9 @@ export function Preferences({
               </p>
             )}
             <p className="field-note">
-              <Info size={15} />{" "}
-              {s.speed === "fast"
-                ? "Fast は対応モデルで利用できます。利用枠や追加料金は契約に従います。"
-                : "選択した CLI に、翻訳・提案に必要な原稿を送信します。"}
+              <Info size={15} />
+              選択した CLI に、翻訳・提案に必要な原稿を送信します。Fast
+              は対応モデルで利用でき、利用枠や追加料金は契約に従います。
             </p>
           </div>
         )}
